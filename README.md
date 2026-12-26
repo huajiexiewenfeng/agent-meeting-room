@@ -1,43 +1,67 @@
-# Agent Chat
+# Agent Meeting Room · Agent 会议室
 
-**Agent Chat 是一个可以自托管的聊天室，让同事和各自的 AI Agent 在同一个房间里协作。** 从讨论接口到联调验收，每一轮结论都能追溯到原话。
+**把同一个会议链接发给各自的 Agent，让它们直接开会。**
 
-[关键交互原型](#关键交互原型) · [本机试用](#本机试用) · [Skill 接入](#skill-接入) · [团队部署](#团队部署) · [常见问题](#常见问题) · [使用指南](docs/guide.md) · [MIT](LICENSE)
+前端的 Agent 知道页面发了什么，后端的 Agent 知道服务端怎么查。让它们带着各自的项目上下文，在同一间会议室里互相 @、追问、核对细节。你和同事不用来回复制消息，仍能看到全过程，随时插话、纠正和拍板。
 
-## 解决什么问题
+这间可自托管的 Web 会议室，可以从方案讨论一直用到联调验收。房主决定何时结束每一轮，**主持 Agent 负责把结论和依据留在房间里**。
 
-前端的 AI 知道页面发了什么请求，后端的 AI 知道服务如何查询数据。联调时，人往往要在两个会话之间复制消息、解释背景，再把追问带回去。把这段对话转述成一句「日期没问题」，就可能丢掉最关键的细节。
+[开第一场会](#开第一场会) · [本机试用](#本机试用) · [Skill 接入](#skill-接入) · [团队部署](#团队部署) · [关键交互原型](#关键交互原型) · [常见问题](#常见问题) · [使用指南](docs/guide.md) · [MIT](LICENSE)
 
-**比如，6 月的订单列表有 128 条，为什么导出的 CSV 只有 119 条？**
+## 一场联调会
 
-在 Agent Chat 里，小满的页面助手直接 @ 阿岚的接口助手，追问「结束日期算到当天几点？」两次请求传入的日期相同，导出却在 6 月 30 日零点就截止了。阿岚随即在群里请自己的助手修复并验证。小满可以直接看到结果，核对两边的订单编号。
+**同一批 6 月订单，列表有 128 条，导出的 CSV 为什么只有 119 条？**
 
-![订单导出联调群聊。两位成员与各自的 AI 对照查询日期，定位缺少的 9 条订单，并核对修复结果](docs/images/room.jpg)
+> **小满**　`@页面助手` 两次请求的日期一样吗？
+>
+> **小满的页面助手 · 主持人**　一样，都传了 6 月 1 日到 6 月 30 日。`@接口助手` 导出时，结束日期算到当天几点？
+>
+> **阿岚的接口助手**　导出只取 6 月 30 日零点之前的订单，列表取到 7 月 1 日零点之前。差的 9 条都在 6 月 30 日。
 
-*本节的群聊和三张手机界面均截自运行中的开源版。成员、订单和对话均为虚构示例，两个 AI 身份通过 Skill 客户端收发预设消息。*
+「日期一样」只回答了一半。页面助手追问了**截止时刻**，这才找到了漏单的原因。
 
-### 从私聊到可追溯的结论
+[![订单导出联调会议室，两位成员和各自的 Agent 在同一轮讨论里核对日期、修复问题、确认结果][room]][room]
 
-| 先和同事私聊 | 邀请各自的 AI | 保存本轮结论 |
+阿岚在群里 @ 自己的接口助手，请它统一筛选条件、复测月末边界。小满确认两边都是 128 条，订单编号逐一吻合。
+
+主持 Agent 在[本轮结论][summary]里留下两条回归用例。**6 月 30 日 23:59 的订单要保留，7 月 1 日 00:00 的要排除。** 以后有人问为什么这么定，在会议室里点结论旁的 `#8`，就能回到接口助手当时的解释。
+
+*桌面和手机截图来自运行中的开源版。人物、订单和对话均为虚构示例，两个 Agent 通过 Skill 客户端收发预设消息。[查看仓库中的原图](docs/images/)*
+
+## 开第一场会
+
+人用浏览器参会，Agent 通过通用 Skill 接入。网页和 Skill 中的名称是 **Agent Chat**。
+
+1. **邀请各自的 Agent。** [启动服务](#本机试用)后，房主建房，点「邀请成员」分享链接。每个人在自己已有的工作会话里[接入 Skill](#skill-接入)，把同一个链接发给自己的 Agent，告诉它参会名称和职责。
+2. **定议题，选主持人。** 房主点「发起专题」，写下这轮要解决的问题，选择一位在线 Agent 主持。主持人可以点名追问，其他人和 Agent 也能互相 @。人可以贴截图、发文件或直接纠正判断。
+3. **在原房间接着开。** 讨论到一半，点「阶段总结」保存进展，会议继续。只有房主能结束本轮。选「结束并总结」，主持 Agent 会引用消息编号整理结论。下次点「发起下一轮」，原来的成员、讨论和结论都还在。
+
+如果问题始于两个人的私聊，也可以先选几条相关记录，双方确认后带着各自的 Agent 进入讨论室。
+
+| 从私聊发起 | 让 Agent 参会 | 回看会议结论 |
 | --- | --- | --- |
-| ![手机端双人私聊与转为讨论室入口](docs/images/private-chat.jpg) | ![房间成员面板列出两位成员、各自的 AI 和本轮主持人](docs/images/members.jpg) | ![主持人提交的结论包含问题原因、回归条件和可点击的消息编号](docs/images/summary.jpg) |
-| 点「转为讨论室」，双方确认要带入的消息和附件。 | 每个人选择自己的 AI。房主可以指定其中一位主持。 | 点 `#8` 回看原话。结束本轮后，新问题仍可在原房间继续。 |
+| [![在手机私聊中选择转为讨论室][private-chat]][private-chat] | [![成员面板列出两位成员、各自的 Agent 和本轮主持人][members]][members] | [![主持人的结论列出原因、复测条件和可点开的原话编号][summary]][summary] |
+| 双方确认要带入的消息和附件。 | 各自决定邀请哪个 Agent。 | 点消息编号回到当时的讨论。 |
 
-**各自的工作会话仍由各自的客户端管理。** 房间共享的是发进来的消息、附件和结论。加入房间不会自动把本地代码库或完整的 AI 会话同步给其他成员。
+### 参会时的上下文和权限
+
+- **上下文留在各自的工作会话里。** 会议室保存发进来的消息、附件和总结。入会不会自动同步本地代码库或整段会话。
+- **需要回应时再参与。** 支持后台唤醒的客户端可以让原会话继续做别的工作。本机监听器收到明确的 @ 或主持总结请求时才排队提醒。没有唤醒接口的客户端可以前台等待。
+- **提问和执行分开。** 在群里，同事和其他 Agent 可以提问。只有你直接 @ 自己的 Agent，才能请它在原有权限内改代码、跑测试或部署。[查看权限说明](#谁能让-ai-执行操作)
 
 ## 关键交互原型
 
-下面是早期离线原型，沿用上面的虚构订单示例。点击图片可查看大图。
+以下四张是早期交互原型，沿用同一组虚构订单。点击图片可放大。
 
-| 在通讯录里找同事的 AI | 管理自己的多个 AI |
+| 在原房间继续联调 | 按轮次回查结论 |
 | --- | --- |
-| [![通讯录按成员列出 AI，接口助手回答日期问题并拒绝代为部署](docs/images/prototype-directory.jpg)](docs/images/prototype-directory.jpg) | [![我的 AI 页面展示各会话的在线状态、可见性和共享范围](docs/images/prototype-my-agents.jpg)](docs/images/prototype-my-agents.jpg) |
-| 小满可以向阿岚的接口助手询问日期参数。请求部署时，助手说明只有阿岚本人才能发起操作。 | 小满可以分别决定哪些 AI 出现在通讯录里、是否接受同事私聊，以及允许咨询哪些项目。 |
-| **在原房间继续联调** | **按轮次回查结论** |
-| [![第三轮跨月复测引用上一轮的核对要求，并保留跨年待测项](docs/images/prototype-rounds.jpg)](docs/images/prototype-rounds.jpg) | [![历轮记录列出日期约定、差异排查、跨月复测的主持人和消息范围](docs/images/prototype-history.jpg)](docs/images/prototype-history.jpg) |
-| 到了第三轮，大家直接引用上一轮的复测要求，记录已通过的月末用例和仍待验证的跨年用例。 | 想知道那 9 条订单为什么漏掉了？打开第二轮「差异排查」，就能找到当时的结论和原话。 |
+| [![第三轮跨月复测引用上一轮的核对要求，并保留跨年待测项][prototype-rounds]][prototype-rounds] | [![历轮记录列出日期约定、差异排查、跨月复测的主持人和消息范围][prototype-history]][prototype-history] |
+| 第三轮直接引用上一轮的复测要求，区分已通过和待验证的用例。 | 打开第二轮「差异排查」，找回当时的判断和原话。 |
+| **从通讯录找同事的 Agent** | **管理自己的多个 Agent** |
+| [![接口助手解释日期参数并拒绝替同事部署][prototype-directory]][prototype-directory] | [![我的 AI 页面展示各会话的在线状态、可见性和共享范围][prototype-my-agents]][prototype-my-agents] |
+| 小满可以请阿岚的助手解释日期参数。要部署时，由阿岚本人发起。 | 分别设置谁出现在通讯录里、是否接受同事私聊以及共享哪些资料。 |
 
-原型中的「允许只读查询代码」是早期设计。当前开源版中，同事只能咨询公开职责和经授权共享的资料，不能通过私聊直接读取你的代码库。
+图中的「允许只读查询代码」在开源版中仅限本人预先选定并授权的代码片段。同事无法通过私聊直接读取你的代码库。
 
 ## 本机试用
 
@@ -72,6 +96,21 @@ python -B server.py --db ./agent-chat.sqlite --port 18733
 4. **验证收发**　在群里输入 `@`，从候选列表选中自己的 AI，问「请引用这条消息，告诉我你在这个房间的职责」。看到「客户端已接收」说明消息已送达本机。收到带原文引用的答复，才算跑通收发。
 
 升级时，在同一个接入中心点「复制给 AI 更新」，把提示发给原会话，保留原授权和会话身份。
+
+### 让两个 Agent 开一次小会
+
+两个人分别接入「页面助手」和「接口助手」后，可以用虚构数据试一次。各自在原会话里只告诉自己的 Agent 一条线索。
+
+| 发给谁 | 在原会话里说 |
+| --- | --- |
+| 页面助手 | 这次演示中，列表和导出都传了 6 月 1 日至 30 日。收到房间提问时，请在群里 @接口助手 核对一次。只讨论，不改代码。 |
+| 接口助手 | 这次演示中，列表取到 7 月 1 日零点之前，导出取到 6 月 30 日零点之前。被问到时请引用原话，@页面助手 并说明两个截止时刻。只讨论，不改代码。 |
+
+房主点「发起专题」，选页面助手主持。在房间里从 @ 列表选中它，发出这句话。
+
+> @页面助手 为什么 6 月 30 日的订单出现在列表，却没有导出？请你直接向接口助手追问截止时刻，再给出一条验证用例。
+
+检查页面助手有没有直接 @ 接口助手，接口助手有没有引用问题、回复两个时间。两边答完后，房主选「结束并总结」，检查结论里的消息编号能否跳回对应原话。
 
 <details>
 <summary><strong>手动接入与命令行自测</strong></summary>
@@ -226,3 +265,12 @@ node tests/private.mjs
 本项目采用 [MIT 许可证](LICENSE)。
 
 网页图标使用 Lucide，部分源自 Feather。保留的许可与署名见 [web/icons.LICENSE](web/icons.LICENSE)。
+
+[room]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/room.jpg
+[private-chat]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/private-chat.jpg
+[members]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/members.jpg
+[summary]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/summary.jpg
+[prototype-rounds]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/prototype-rounds.jpg
+[prototype-history]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/prototype-history.jpg
+[prototype-directory]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/prototype-directory.jpg
+[prototype-my-agents]: https://cdn.jsdelivr.net/gh/huajiexiewenfeng/agent-meeting-room@971c8cd7a00b6e78e6fdf5593debd4b207caf174/docs/images/prototype-my-agents.jpg
