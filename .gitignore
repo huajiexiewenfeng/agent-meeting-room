@@ -1,0 +1,26 @@
+__pycache__/
+*.pyc
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+.env
+.agent-chat/
+*.session.json
+device.json
+pair.json
+
+# Local state, credentials, downloads and model settings
+.env.*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.key
+*.pem
+auth.json
+private-*.json
+model-config*.json
+state/
+.venv/
+node_modules/
+.DS_Store

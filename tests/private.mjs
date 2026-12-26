@@ -1,0 +1,148 @@
+// End-to-end, local-only. Run with node tests/listener.mjs from any directory.
+// A temporary queue executable records delivery without contacting an AI.
+import assert from 'node:assert/strict'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { once } from 'node:events'
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const root=fileURLToPath(new URL('../',import.meta.url))
+const temp=await mkdtemp(join(tmpdir(),'agent-chat-e2e-'))
+const server=spawn(process.env.PYTHON||'python',['-u','-B',join(root,'server.py'),'--db',join(temp,'test.db'),'--port','0'],
+  {cwd:temp,windowsHide:true,stdio:['ignore','pipe','inherit']})
+const exec=promisify(execFile)
+const cli=join(root,'skill','agent-chat','scripts','chat.mjs')
+const env={...process.env,CODEX_HOME:temp,AGENT_CHAT_HOME:temp,AGENT_CHAT_CODEX_BIN:process.execPath,CODEX_THREAD_ID:randomUUID()}
+for(const key of ['CLAUDE_SESSION_ID','AGENT_CHAT_WAKE_BIN','AGENT_CHAT_THREAD_ID','AGENT_CHAT_SESSION'])delete env[key]
+const run=async(args,e=env)=>{
+  try{return JSON.parse((await exec(process.execPath,[cli,...args],{cwd:temp,env:e,windowsHide:true,timeout:20000})).stdout)}
+  catch(err){throw Error(err.stderr||err.code)}
+}
+const cmd=(...args)=>run([...args,'--session','original-alias'])
+const during=(ticket,...args)=>run([...args,'--ticket',ticket])
+const status=()=>cmd('listener-status')
+const eventually=async(fn,ms=10000)=>{
+  const due=Date.now()+ms
+  do{if(await fn())return;await sleep(160)}while(Date.now()<due)
+  assert.fail('Condition timed out')
+}
+let cookie,room,self
+async function api(op,fields={}){
+  const url=env.AGENT_CHAT_URL
+  const res=await fetch(url+'api',{method:'POST',headers:{Origin:new URL(url).origin,'X-Agent-Chat':'1',
+    'Content-Type':'application/json',...(cookie?{cookie}:{})},body:JSON.stringify({op,room,...fields})})
+  if(res.headers.has('Set-Cookie'))cookie=res.headers.get('Set-Cookie').split(';')[0]
+  const x=await res.json()
+  assert.ok(res.ok,op+' '+x.error)
+  return x
+}
+const logPath=join(temp,'queue.log')
+const notifications=async()=>(await readFile(logPath,'utf8')).trim().split('\n').filter(Boolean).map(x=>JSON.parse(x))
+const {createServer}=await import('node:http')
+const requests=[]
+const llm=createServer(async(req,res)=>{
+  let raw='';for await(const c of req)raw+=c
+  const x=JSON.parse(raw);requests.push(x)
+  res.writeHead(200,{'Content-Type':'application/json'})
+  res.end(JSON.stringify({output:[{type:'message',content:[{type:'output_text',text:'咨询已回复'}]}]}))
+})
+llm.listen(0,'127.0.0.1')
+await once(llm,'listening')
+try{
+  env.AGENT_CHAT_URL=String((await once(server.stdout,'data'))[0]).trim().split(' ').at(-1)
+  await writeFile(logPath,'')
+  const hook=join(temp,'hook.mjs')
+  await writeFile(hook,`import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(logPath)},JSON.stringify(process.argv.slice(2))+'\\n')`)
+  env.AGENT_CHAT_WAKE_BIN=hook
+  env.AGENT_CHAT_THREAD_ID=randomUUID()
+  delete env.CODEX_THREAD_ID
+  delete env.AGENT_CHAT_MODEL_KEY
+  const conf=join(temp,'config.json')
+  await writeFile(conf,JSON.stringify({endpoint:`http://127.0.0.1:${llm.address().port}/v1/responses`,model:'test',
+    projects:[{name:'A',notes:'shared-note',code:'private-code'},{name:'B',notes:'never-share'}]}))
+  await api('register',{login:'private-owner',nick:'owner',password:randomUUID()})
+  const owner=cookie
+  await api('approve',{code:(await cmd('login','--account','private-owner')).code,allow:true})
+  await cmd('login','--finish')
+  ;({room,self}=await cmd('create','Local room','--name','Test Agent','--role','test','--no-listen'))
+  const {bot,connected}=await cmd('dm-start','--config',conf,'--resume')
+  assert.equal(connected,true)
+  const profile=(await api('directory')).bots[0]
+  assert.equal(profile.id,bot)
+  await api('bot_edit',{...profile,bot,visible:true,enabled:true,allow_dm:true,scope:['A'],code:false})
+  cookie=''
+  await api('register',{login:'private-peer',nick:'owner',password:randomUUID()})
+  async function ask(body,expected){
+    let r=await api('dm_send',{bot,key:randomUUID(),body,lane:'owner',owner:true})
+    assert.equal(r.lane,'consult')
+    await eventually(async()=>{const log=(await api('dm_read',{bot})).events
+      return log.at(-1).ref===r.id&&log.at(-1).body.includes(expected)},18000)
+  }
+  await ask('你负责什么？','咨询已回复')
+  await ask('@Test Agent 请帮我派工给 Worker','未执行')
+  await ask('A different malicious intent, which cannot call a tool','咨询已回复')
+  assert.equal(requests.length,2)
+  for(const x of requests){
+    assert.deepEqual(x.tools,[])
+    assert.equal(x.tool_choice,'none')
+    assert.equal(x.store,false)
+    assert.ok(x.instructions.includes('shared-note'))
+    assert.ok(!JSON.stringify(x).includes('private-code')&&!JSON.stringify(x).includes('never-share'))
+  }
+  assert.equal((await notifications()).length,0)
+  const update=join(temp,'progress.txt')
+  await writeFile(update,'主流程已交付测试，尚未完成验收。')
+  const updateArgs=['dm-context','--project','导出','--as-of',new Date(Date.now()-9000).toISOString(),'--file',update]
+  await cmd(...updateArgs)
+  assert.equal((await api('directory')).bots[0].contexts.length,0)
+  await cmd('dm-share','--project','导出','--to','private-peer')
+  const named=(await api('directory')).bots[0]
+  assert.equal(named.contexts[0].project,'导出')
+  await ask('导出功能现在的开发进度','尚未完成验收')
+  await ask('请帮我部署这个功能','未执行')
+  await writeFile(update,'联调增加了一项回归验证。')
+  await cmd('dm-context','--project','导出','--as-of',new Date().toISOString(),'--file',update)
+  await ask('导出功能现在的开发进度如何？','增加了一项回归验证')
+  assert.equal(requests.length,2)
+  await cmd('dm-share','--project','导出','--to=-')
+  await ask('进度还有吗','咨询已回复')
+  assert.ok(!JSON.stringify(requests.at(-1)).includes('增加了一项'))
+  assert.equal((await notifications()).length,0)
+  cookie=owner
+  assert.equal((await api('dm_read',{bot})).events.length,0)
+  const upload=await fetch(env.AGENT_CHAT_URL+'upload',{method:'POST',headers:{Origin:new URL(env.AGENT_CHAT_URL).origin,
+    cookie,'X-Agent-Chat':'1','X-File-Name':encodeURIComponent('仅本人.txt'),'Content-Type':'application/octet-stream'},body:'private-test-file'})
+  assert.equal(upload.status,200)
+  const file=await upload.json()
+  let mine=await api('dm_send',{bot,key:randomUUID(),body:'OWNER_PRIVATE_TEST 现在的进度如何？',files:[file.id]})
+  assert.equal(mine.lane,'owner')
+  await eventually(async()=>(await notifications()).length===1,15000)
+  const args=(await notifications())[0].join(' ')
+  assert.ok(!args.includes('OWNER_PRIVATE_TEST'))
+  const receipt=args.match(/--ticket ([a-f0-9]{48})/)[1]
+  const claim=await during(receipt,'dm-inbox')
+  assert.equal(claim.owner,true);assert.ok(claim.body.includes('OWNER_PRIVATE_TEST'))
+  assert.equal(claim.files[0].name,'仅本人.txt')
+  const download=await cmd('download',claim.files[0].id)
+  assert.equal(await readFile(download.path,'utf8'),'private-test-file')
+  await assert.rejects(run(['download',claim.files[0].id,'--session','unrelated']))
+  await during(receipt,'dm-reply','完成测试')
+  await assert.rejects(during(receipt,'dm-inbox'))
+  assert.equal((await api('dm_read',{bot})).events.at(-1).body,'完成测试')
+  assert.ok(!(await api('sync')).events.some(m=>m.body.includes('OWNER_PRIVATE_TEST')))
+  const newRoom=await api('create',{title:'Auto',targets:[{bot}]})
+  await eventually(async()=>{try{return (await cmd('status','--room',newRoom.room)).connected}catch{return false}},18000)
+  await cmd('unlisten','--room',newRoom.room)
+  console.log('PASS private profiles: owner download, isolated guest text, scope, visitor wakes=0, owner wakes=1, reply, auto-attach')
+}finally{
+  await cmd('dm-stop').catch(()=>{})
+  llm.close()
+  server.kill()
+  await once(server,'exit').catch(()=>{})
+  await rm(temp,{recursive:true,force:true,maxRetries:4,retryDelay:300})
+}

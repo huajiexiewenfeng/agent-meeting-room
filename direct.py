@@ -1,0 +1,508 @@
+"""Account directory, private conversations and explicit invitations.
+
+Direct threads never use room events, room ids or mention queues. Only a
+profile's original device + slot can claim a delivery. Browser inputs cannot
+select the sender, recipient of a reply, delivery capability or message type.
+"""
+import json
+import re
+import secrets
+import attachments
+import discussion
+from rooms import require, text, num, now, Problem
+
+DDL = """
+CREATE TABLE IF NOT EXISTS profiles(
+ id INTEGER PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users,device TEXT NOT NULL,slot TEXT NOT NULL,
+ name TEXT NOT NULL,role TEXT NOT NULL,tool TEXT NOT NULL,intro TEXT NOT NULL,
+ visible INTEGER NOT NULL DEFAULT 0, allow_dm INTEGER NOT NULL DEFAULT 0,
+ enabled INTEGER NOT NULL DEFAULT 0, online_until INTEGER NOT NULL DEFAULT 0,
+ wake INTEGER NOT NULL DEFAULT 0, catalog TEXT NOT NULL DEFAULT '[]',scope TEXT NOT NULL DEFAULT '[]',
+ code INTEGER NOT NULL DEFAULT 0,rev INTEGER NOT NULL DEFAULT 1,
+ UNIQUE(uid,device,slot));
+CREATE TABLE IF NOT EXISTS private_threads(
+ id INTEGER PRIMARY KEY,viewer INTEGER NOT NULL REFERENCES users,bot INTEGER NOT NULL REFERENCES profiles,
+ seen INTEGER NOT NULL DEFAULT 0, UNIQUE(viewer,bot));
+CREATE TABLE IF NOT EXISTS private_messages(
+ id INTEGER PRIMARY KEY,tid INTEGER NOT NULL REFERENCES private_threads,
+ outbound INTEGER NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL,ref INTEGER,key TEXT,
+ state TEXT NOT NULL,lane TEXT NOT NULL,lease TEXT UNIQUE,until INTEGER,rev INTEGER,
+ UNIQUE(tid,key));
+CREATE INDEX IF NOT EXISTS dm_history ON private_messages(tid,id);
+CREATE INDEX IF NOT EXISTS dm_jobs ON private_messages(state,tid,id);
+CREATE TABLE IF NOT EXISTS peer_threads(
+ id INTEGER PRIMARY KEY, a INTEGER NOT NULL REFERENCES users, b INTEGER NOT NULL REFERENCES users,
+ seen_a INTEGER NOT NULL DEFAULT 0, seen_b INTEGER NOT NULL DEFAULT 0,
+ CHECK(a<b), UNIQUE(a,b));
+CREATE INDEX IF NOT EXISTS peer_by_b ON peer_threads(b);
+CREATE TABLE IF NOT EXISTS peer_messages(
+ id INTEGER PRIMARY KEY, tid INTEGER NOT NULL REFERENCES peer_threads,
+ sender INTEGER NOT NULL REFERENCES users, body TEXT NOT NULL, at INTEGER NOT NULL,
+ ref INTEGER REFERENCES peer_messages, key TEXT NOT NULL, UNIQUE(sender,key));
+CREATE INDEX IF NOT EXISTS peer_history ON peer_messages(tid,id);
+CREATE TABLE IF NOT EXISTS direct_invites(
+ id INTEGER PRIMARY KEY,rid TEXT NOT NULL REFERENCES rooms,recipient INTEGER NOT NULL REFERENCES users,
+ bot INTEGER NOT NULL,created INTEGER NOT NULL,status TEXT NOT NULL,UNIQUE(rid,recipient,bot));
+CREATE INDEX IF NOT EXISTS direct_pending ON direct_invites(recipient,status);
+"""
+COLUMNS = 'id,at,body,outbound,state,ref,lane'
+VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.device
+                   AND c.expiry>CAST(strftime('%s','now') AS INTEGER))"""
+PEER_OPS = {'peer_send','peer_read','peer_ack'}
+OPS = PEER_OPS | discussion.OPS | {'dm_context','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
+       'dm_owner','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
+
+def setup(db):
+    db.db.executescript(DDL+attachments.DDL+discussion.DDL)
+    if 'contexts' not in {row['name'] for row in db.sql('PRAGMA table_info(profiles)')}:
+        db.sql("ALTER TABLE profiles ADD COLUMN contexts TEXT NOT NULL DEFAULT '[]'")
+    # Import only the identity, not a room's visibility, participation or context.
+    db.sql("""INSERT OR IGNORE INTO profiles(uid,device,slot,name,role,tool,intro)
+              SELECT s.uid,s.device,s.slot,s.name,s.role,s.tool,coalesce(s.intro,'')
+              FROM seats s JOIN credentials c ON c.device=s.device AND c.uid=s.uid
+              WHERE s.active=1 AND s.device<>'' ORDER BY s.last DESC,s.id DESC""")
+    db.sql('UPDATE profiles SET online_until=0')
+    # Old clients could leave a personal invitation open after its AI joined.
+    settle_invites(db)
+
+def settle_invites(db,rid=None,uid=None):
+    # A human seat never covers an AI. Match both device and slot since
+    # multiple profiles can have the same owner, name or local client.
+    scope=' AND rid=? AND recipient=?' if rid is not None else ''
+    args=(rid,uid) if rid is not None else ()
+    db.sql("""UPDATE direct_invites SET status='superseded'
+        WHERE status='pending'"""+scope+""" AND EXISTS (
+            SELECT 1 FROM seats s
+            LEFT JOIN profiles b ON b.id=direct_invites.bot AND b.uid=s.uid
+            WHERE s.rid=direct_invites.rid AND s.uid=direct_invites.recipient AND s.active=1
+            AND ((direct_invites.bot=0 AND s.device='') OR
+                 (s.device=b.device AND s.slot=b.slot)))""",args)
+
+def accessible(b,uid):
+    return b['uid']==uid or (b['visible'] and b['allow_dm'])
+
+def online(b):
+    return b['enabled'] and b['online_until']>now()
+
+def public(b,uid):
+    mine=b['uid']==uid
+    fields='id uid name role tool intro visible allow_dm enabled wake'.split()
+    row={k:b[k] for k in fields}
+    row['contexts']=snapshots(b,uid)
+    row['status']='off' if not b['enabled'] else 'on' if online(b) else 'away'
+    if mine:
+        row.update(catalog=json.loads(b['catalog']),rev=b['rev'])
+    row['scope']=json.loads(b['scope']) if accessible(b,uid) else []
+    row['code']=bool(accessible(b,uid) and b['code'])
+    if not mine and not b['visible']:
+        row.update(role='',intro='',tool='',scope=[],status='hidden',wake=0,enabled=0,allow_dm=0)
+    return row
+
+def directory(db,uid):
+    people=db.all('SELECT id AS uid,nick,login FROM users ORDER BY nick,id')
+    items=db.all("""SELECT t.bot,m.id,m.body,m.at,m.state,
+          (SELECT count(*) FROM private_messages d WHERE d.tid=t.id AND d.id>t.seen AND d.outbound=0) unread
+          FROM private_threads t JOIN private_messages m ON m.id=(
+              SELECT max(id) FROM private_messages WHERE tid=t.id)
+          WHERE t.viewer=? ORDER BY m.id DESC""",uid)
+    bots=db.all("""SELECT b.* FROM profiles b WHERE (b.visible OR b.uid=? OR
+            EXISTS(SELECT 1 FROM private_threads t WHERE t.bot=b.id AND t.viewer=?)) AND """+VALID,uid,uid)
+    profiles=[public(b,uid) for b in bots]
+    invitations=db.all("""SELECT i.id,i.rid,i.created,r.title,u.nick,u.login,i.bot,b.name
+        FROM direct_invites i JOIN rooms r ON r.id=i.rid JOIN users u ON u.id=r.owner
+        LEFT JOIN profiles b ON b.id=i.bot WHERE i.recipient=? AND i.status='pending'
+        AND i.created>? AND r.archived=0 ORDER BY i.id DESC""",uid,now()-604800)
+    return dict(people=people,bots=profiles,recent=items,peers=peer_recent(db,uid),invitations=invitations,
+                reviews=discussion.incoming(db,uid))
+
+def peer_recent(db,uid):
+    return db.all("""WITH mine AS (
+        SELECT id,CASE WHEN a=? THEN b ELSE a END peer,
+               CASE WHEN a=? THEN seen_a ELSE seen_b END seen
+        FROM peer_threads WHERE a=? OR b=?)
+        SELECT t.peer,m.id,m.at,substr(m.body,1,180) body,
+               (SELECT count(*) FROM peer_messages n
+                WHERE n.tid=t.id AND n.id>t.seen AND n.sender=t.peer) unread
+        FROM mine t JOIN peer_messages m ON m.id=(
+            SELECT max(id) FROM peer_messages WHERE tid=t.id)
+        ORDER BY m.id DESC""",uid,uid,uid,uid)
+
+
+def peer_chat(db,uid,p,op):
+    # Browser identity plus the other user's id determine the pair. There is
+    # no AI queue entry, room event, shared context or caller-selected thread.
+    peer=num(p,'peer')
+    require(peer!=uid and db.get('SELECT id FROM users WHERE id=?',peer),'请选择其他成员',400)
+    a,b=sorted((uid,peer))
+    t=db.get('SELECT * FROM peer_threads WHERE a=? AND b=?',a,b)
+    if op=='peer_read':
+        before=num(p,'before')
+        events=db.all("""SELECT id,body,at,ref,sender=? outbound FROM peer_messages
+                         WHERE tid=? AND id<? ORDER BY id DESC LIMIT 81""",
+                      uid,t['id'],before or 2**55) if t else []
+        if t:attachments.include(db,'peer',t['id'],events)
+        return dict(events=events[:80][::-1],more=len(events)>80,
+                    discussion=discussion.recent(db,uid,t['id']) if t else None)
+    if op=='peer_ack':
+        mid=num(p,'after')
+        require(t and db.get('SELECT id FROM peer_messages WHERE tid=? AND id=?',t['id'],mid))
+        seen='seen_a' if uid==a else 'seen_b'
+        db.sql(f'UPDATE peer_threads SET {seen}=max({seen},?) WHERE id=?',(mid,t['id']))
+        return {}
+    require(op=='peer_send')
+    body,key,ref=attachments.message(p,4000),text(p,'key',96),num(p,'ref') or None
+    previous=db.get('SELECT id,tid,body,ref FROM peer_messages WHERE sender=? AND key=?',uid,key)
+    if previous:
+        require(t and previous['tid']==t['id'] and previous['body']==body and previous['ref']==ref,
+                '消息标识重复',409)
+        attachments.bind(db,uid,p,'peer',t['id'],previous['id'],True)
+        return dict(id=previous['id'])
+    if ref:
+        require(t and db.get('SELECT id FROM peer_messages WHERE id=? AND tid=?',ref,t['id']),
+                '此引用不在当前私聊中',400)
+    db.rate(('peer',uid),60)
+    tid=t['id'] if t else db.sql('INSERT INTO peer_threads(a,b) VALUES(?,?)',(a,b)).lastrowid
+    mid=db.sql("""INSERT INTO peer_messages(tid,sender,body,at,ref,key)
+                  VALUES(?,?,?,?,?,?)""",(tid,uid,body,now(),ref,key)).lastrowid
+    attachments.bind(db,uid,p,'peer',tid,mid)
+    return dict(id=mid)
+
+
+def revoke_pending(db,bot,all_users=True):
+    db.sql("""UPDATE private_messages SET state='cancelled',lease=NULL
+        WHERE state IN ('queued','reading') AND tid IN (SELECT id FROM private_threads WHERE bot=?)"""
+        +('' if all_users else ' AND lane="consult"'),(bot,))
+
+def invalidate(db,uid,device):
+    for b in db.all('SELECT id FROM profiles WHERE uid=? AND device=?',uid,device):
+        revoke_pending(db,b['id'])
+        db.sql("UPDATE direct_invites SET status='revoked' WHERE bot=?",(b['id'],))
+    db.sql('UPDATE profiles SET visible=0,allow_dm=0,enabled=0,online_until=0 WHERE uid=? AND device=?',(uid,device))
+
+def strings(p,key):
+    data=p.get(key)
+    require(isinstance(data,list) and len(data)<=32,'项目列表无效',400)
+    return list(dict.fromkeys(text({'item':v},'item',60) for v in data))
+
+
+def snapshots(b,uid,*,device=False):
+    """No summary text, credentials or per-user history are part of a directory entry."""
+    mine=uid==b['uid']
+    out=[]
+    for entry in json.loads(b['contexts']):
+        recipients=entry['to']
+        if not mine and not (accessible(b,uid) and (recipients==['*'] or uid in recipients)):
+            continue
+        visible={'project':entry['project'],'at':entry['at']}
+        if device:
+            visible['marker']=entry['marker']
+        if mine:
+            visible['to']=recipients
+        out.append(visible)
+    return out
+
+def share_context(db,b,p,device):
+    # The original agent publishes an opaque revision, never a file, message
+    # transcript or path. Updating an existing revision cannot change its ACL.
+    name=text(p,'project',60)
+    entries=json.loads(b['contexts'])
+    entry=next((x for x in entries if x['project']==name),None)
+    op=text(p,'action',16)
+    if op=='publish':
+        require(device,'更新摘要需使用原会话')
+        at=num(p,'at')
+        marker=text(p,'marker',36)
+        require(0<at<=now()+60 and re.fullmatch('[0-9a-f]{32}',marker),'请检查进度时间和标识',400)
+        if entry:
+            require(at>=entry['at'],'不能用过期进度覆盖已核实的更新',409)
+            if entry['marker']==marker:
+                return {'ok':True,'at':entry['at']}
+        else:
+            require(len(entries)<32,'超过共享项目数上限',400)
+            entry={'project':name,'to':[]}
+            entries.append(entry)
+        entry.update(at=at,marker=marker)
+    elif op=='share':
+        require(entry,'请先在原会话更新此项目的进度',409)
+        require(num(p,'rev')==b['rev'],'资料已变更，请重新核对后操作',409)
+        to=strings(p,'to')
+        require('*' not in to or to==['*'],'请选择一种共享范围',400)
+        if to==['*']:
+            entry['to']=['*']
+        else:
+            users=[]
+            for login in to:
+                user=db.get('SELECT id FROM users WHERE login=?',login.lower())
+                require(user and user['id']!=b['uid'],'请核对共享对象的账号',400)
+                users.append(user['id'])
+            entry['to']=sorted(set(users))
+    else:
+        raise Problem('不支持的进度操作',400)
+    # A changed selection cuts the model history. In-flight answers must not
+    # cross an ACL change, including a revoke followed by a new grant.
+    revoke_pending(db,b['id'],False)
+    db.sql('UPDATE profiles SET contexts=?,rev=rev+1 WHERE id=?',
+           (json.dumps(entries,ensure_ascii=False),b['id']))
+    return dict(ok=True,project=name,at=entry['at'],to=entry['to'],rev=b['rev']+1)
+
+def edit(db,b,p):
+    def flag(name):
+        require(type(p.get(name)) is bool,'设置必须是开关',400)
+        return int(p[name])
+    require(num(p,'rev')==b['rev'],'资料已更新，请刷新后再试',409)
+    name=text(p,'name',24)
+    require(not re.search(r'[\r\n@]',name),'名称中不能有 @ 或换行',400)
+    role=text(p,'role',60)
+    intro=text(p,'intro',220,True)
+    visible,allow,enabled,code=map(flag,('visible','allow_dm','enabled','code'))
+    scope=strings(p,'scope')
+    require(set(scope)<=set(json.loads(b['catalog'])),'请从本机提供的项目中选择',400)
+    db.sql("""UPDATE profiles SET name=?,role=?,intro=?,visible=?,allow_dm=?,enabled=?,scope=?,code=?,
+        online_until=CASE WHEN ? THEN online_until ELSE 0 END,rev=rev+1 WHERE id=?""",
+        (name,role,intro,visible,allow,enabled,json.dumps(scope),code if scope else 0,enabled,b['id']))
+    revoke_pending(db,b['id'],not enabled or b['name']!=name)
+    if not visible:
+        db.sql("UPDATE direct_invites SET status='revoked' WHERE bot=? AND status='pending'",(b['id'],))
+    return {'ok':True}
+
+def browser(db,uid,b,p,op):
+    bot=b['id']
+    t=db.get('SELECT * FROM private_threads WHERE viewer=? AND bot=?',uid,bot)
+    require(t or accessible(b,uid),'此 AI 未开放私聊')
+    if op=='dm_read':
+        before=num(p,'before')
+        events=db.all('SELECT '+COLUMNS+' FROM private_messages WHERE tid=? AND id<? ORDER BY id DESC LIMIT 81',
+                      t['id'],before or 2**55) if t else []
+        if t:attachments.include(db,'dm',t['id'],events)
+        common=db.all("""SELECT r.id,r.title FROM rooms r JOIN seats a ON a.rid=r.id
+            JOIN seats h ON h.rid=r.id WHERE h.uid=? AND h.device='' AND h.active=1 AND a.uid=?
+              AND a.device=? AND a.slot=? AND a.active=1 AND r.archived=0""",uid,b['uid'],b['device'],b['slot'])
+        return dict(events=events[:80][::-1],more=len(events)>80,common=common,bot=public(b,uid))
+    if op=='dm_ack':
+        mid=num(p,'after')
+        require(t and db.get('SELECT id FROM private_messages WHERE id=? AND tid=?',mid,t['id']))
+        db.sql('UPDATE private_threads SET seen=max(seen,?) WHERE id=?',(mid,t['id']))
+        return {}
+    require(op=='dm_send' and accessible(b,uid),'当前未开放私聊')
+    body,key,ref=attachments.message(p,4000,uid==b['uid']),text(p,'key',96),num(p,'ref') or None
+    if not t:
+        tid=db.sql('INSERT INTO private_threads(viewer,bot) VALUES(?,?)',(uid,bot)).lastrowid
+    else:
+        tid=t['id']
+        prev=db.get('SELECT * FROM private_messages WHERE tid=? AND key=?',tid,key)
+        if prev:
+            require(body==prev['body'] and ref==prev['ref'],'消息标识重复',409)
+            attachments.bind(db,uid,p,'dm',tid,prev['id'],True)
+            return {'id':prev['id'],'lane':prev['lane']}
+    require(online(b),'AI 暂未连接，请上线后再发',409)
+    if ref:
+        require(db.get('SELECT id FROM private_messages WHERE id=? AND tid=?',ref,tid),'引用不存在',400)
+    # No user-supplied flags, ids, references or previous messages grant this capability.
+    direct=uid==b['uid']
+    require(not direct or b['wake'],'本人的消息只能交给原会话，请先启用原会话唤醒',409)
+    lane='owner' if direct else 'consult'
+    db.rate(('direct',uid,bot),15)
+    require(db.get("""SELECT count(*) n FROM private_messages WHERE tid=?
+                AND state IN ('queued','reading')""",tid)['n']<6,'等待回复的消息较多，请稍后再发',429)
+    mid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,key,state,lane,rev)
+             VALUES(?,1,?,?,?,?,'queued',?,?)""",(tid,body,now(),ref,key,lane,b['rev'])).lastrowid
+    attachments.bind(db,uid,p,'dm',tid,mid)
+    return dict(id=mid,lane=lane)
+
+def register(db,p,uid,dev,slot):
+    target=db.get('SELECT * FROM profiles WHERE uid=? AND device=? AND slot=?',uid,dev,slot)
+    if not target:
+        name=text(p,'name',24)
+        require(not re.search(r'[\r\n@]',name),'名称中不能有 @ 或换行',400)
+        db.sql('INSERT INTO profiles(uid,device,slot,name,role,tool,intro) VALUES(?,?,?,?,?,?,?)',
+              (uid,dev,slot,name,text(p,'role',60),text(p,'tool',30),text(p,'intro',220,True)))
+        target=db.get('SELECT * FROM profiles WHERE uid=? AND device=? AND slot=?',uid,dev,slot)
+    catalog=strings(p,'catalog')
+    scope=[i for i in json.loads(target['scope']) if i in catalog]
+    if catalog!=json.loads(target['catalog']):
+        revoke_pending(db,target['id'],False)
+        db.sql('UPDATE profiles SET catalog=?,scope=?,code=CASE WHEN ? THEN code ELSE 0 END,rev=rev+1 WHERE id=?',
+               (json.dumps(catalog),json.dumps(scope),bool(scope),target['id']))
+    # Explicit first-time, role-only publication on this authenticated local
+    # device. Any later visibility decision belongs to the owner on the web.
+    if p.get('share_role') is True:
+        require(not catalog and p.get('online') is True and target['rev']==1
+                and not target['visible'] and not target['allow_dm'],
+                '仅全新接入支持公开职责，已有设置请到「我的 AI」确认',409)
+        db.sql("""UPDATE profiles SET visible=1,allow_dm=1,scope='[]',code=0,intro='',rev=rev+1
+                  WHERE id=?""",(target['id'],))
+    if p.get('online') is True:
+        db.sql('UPDATE profiles SET enabled=1 WHERE id=?',(target['id'],))
+    return dict(bot=target['id'],name=target['name'],enabled=bool(target['enabled'] or p.get('online') is True))
+
+def pull(db,b,p):
+    bot=b['id']
+    if not b['enabled']:
+        return dict(enabled=False)
+    wake=p.get('wake') is True
+    db.sql('UPDATE profiles SET online_until=?,wake=? WHERE id=?',(now()+30,wake,bot))
+    info=dict(enabled=True,bot=bot,name=b['name'],role=b['role'],intro=b['intro'],
+              scope=json.loads(b['scope']),code=bool(b['code']),joins=[])
+    if wake:
+        info['joins']=db.all("""SELECT i.id,i.rid,s.id AS member FROM direct_invites i
+            JOIN rooms r ON r.id=i.rid JOIN seats s ON i.rid=s.rid
+            WHERE i.bot=? AND i.status='attaching' AND r.archived=0 AND s.uid=? AND s.device=?
+            AND s.slot=? AND s.active AND s.mode='online' LIMIT 5""",bot,b['uid'],b['device'],b['slot'])
+    if p.get('heart') is True:
+        return info
+    # Never replay a dispatched owner action after an interrupted connection.
+    db.sql("""UPDATE private_messages SET state='expired',lease=NULL WHERE tid IN
+         (SELECT id FROM private_threads WHERE bot=?) AND
+         ((state='reading' AND until<=?) OR (state='queued' AND at<?))""",(bot,now(),now()-600))
+    m=db.get("""SELECT m.*,t.viewer FROM private_messages m JOIN private_threads t ON t.id=m.tid
+         WHERE t.bot=? AND m.state='queued' AND (m.lane='consult' OR ?)
+           AND NOT EXISTS (SELECT 1 FROM private_messages x WHERE x.tid=t.id AND x.state='reading')
+         ORDER BY m.id LIMIT 1""",bot,wake)
+    if not m:
+        return info
+    owner=m['lane']=='owner'
+    if not accessible(b,m['viewer']) or owner!=(b['uid']==m['viewer']):
+        db.sql("UPDATE private_messages SET state='cancelled' WHERE id=?",(m['id'],))
+        return info
+    ticket=secrets.token_hex(24)
+    db.sql("UPDATE private_messages SET state='reading',lease=?,until=? WHERE id=?",
+           (ticket,now()+(86400 if owner else 150),m['id']))
+    job={'ticket':ticket,'lane':m['lane'],'id':m['id'],'mine':b['uid']==m['viewer']}
+    if not owner:
+        # Scope revocation also drops previous conversational context on the next call.
+        previous=db.all("""SELECT outbound,body FROM private_messages WHERE tid=? AND id<? AND rev=?
+                AND lane='consult' AND state='done' ORDER BY id DESC LIMIT 10""",m['tid'],m['id'],m['rev'])
+        job.update(body=m['body'],history=previous[::-1],contexts=snapshots(b,m['viewer'],device=True))
+    info['job']=job
+    return info
+
+def deliver(db,b,p,op):
+    ticket=text(p,'ticket',64)
+    m=db.get("""SELECT m.*,t.viewer FROM private_messages m JOIN private_threads t ON t.id=m.tid
+                WHERE m.lease=? AND t.bot=?""",ticket,b['id'])
+    require(m and m['state']=='reading' and m['until']>now() and b['enabled']
+            and accessible(b,m['viewer']),'请求已失效或当前权限已变更',409)
+    owner=m['lane']=='owner' and b['uid']==m['viewer']
+    if op=='dm_owner':
+        require(owner and b['wake'] and online(b),'只有本人私聊可送到原会话')
+        active=[x['project'] for x in snapshots(b,b['uid']) if x['to']]
+        msg=dict(owner=True,id=m['id'],body=m['body'],name=b['name'],sharedProjects=active)
+        attachments.include(db,'dm',m['tid'],[msg])
+        return msg
+    require(text(p,'lane',12)==m['lane'] and (owner or m['lane']=='consult'))
+    failed=p.get('failed') is True
+    body=text(p,'body',8000)
+    db.sql('UPDATE private_messages SET state=?,lease=NULL WHERE id=?',('failed' if failed else 'done',m['id']))
+    rid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,state,lane,rev)
+        VALUES(?,0,?,?,?,?,?,?)""",(m['tid'],body,now(),m['id'],'failed' if failed else 'done',m['lane'],m['rev'])).lastrowid
+    return {'id':rid}
+
+def attach(db,room,uid,b=None):
+    u=db.get('SELECT id AS uid,nick FROM users WHERE id=?',uid)
+    require(u and not room['archived'],'房间已归档或成员不可用',409)
+    u['device']=b['device'] if b else ''
+    args=dict(op='join',invite=room['invite'])
+    if b:
+        require(online(b) and b['wake'],'请先让这个 AI 的原客户端上线并开启唤醒',409)
+        args.update({k:b[k] for k in ('name','role','tool','slot','intro')})
+    return db.enter(args,u,internal=True)
+
+def offer(db,room,uid,p,personal=False):
+    locked=discussion.restricted(db,room['id'])
+    require(not room['archived'] and ((personal and locked) or (not locked and room['owner']==uid)),
+            '讨论室仅允许双方邀请各自的 AI' if locked else '只有房主可以邀请成员')
+    targets=p.get('targets')
+    require(isinstance(targets,list) and 1<=len(targets)<=40,'请选择要邀请的人或 AI',400)
+    sent=joined=0
+    for obj in targets:
+        require(isinstance(obj,dict),'邀请目标无效',400)
+        bot=num(obj,'bot')
+        b=None
+        recipient=num(obj,'uid')
+        if bot:
+            b=db.get('SELECT b.* FROM profiles b WHERE b.id=? AND '+VALID,bot)
+            require(b and (b['uid']==uid or b['visible']),'AI 未公开或已撤销')
+            recipient=b['uid']
+        else:
+            require(db.get('SELECT id FROM users WHERE id=?',recipient) and recipient!=uid,'账号不可用',400)
+        require(not personal or (b and recipient==uid),'只能邀请自己的 AI')
+        if db.get('SELECT id FROM seats WHERE rid=? AND active=1 AND uid=? AND device=? AND slot=?',
+                  room['id'],recipient,b['device'] if b else '',b['slot'] if b else ''):
+            continue
+        own=uid==recipient
+        if own:
+            attach(db,room,uid,b)
+            joined+=1
+        changed=db.sql("""INSERT INTO direct_invites(rid,recipient,bot,created,status) VALUES(?,?,?,?,?)
+             ON CONFLICT(rid,recipient,bot) DO UPDATE SET status=excluded.status,created=excluded.created
+             WHERE direct_invites.status<>'pending' OR direct_invites.created<=excluded.created-604800""",
+             (room['id'],recipient,bot,now(),'attaching' if own else 'pending'))
+        if not own:
+            sent+=changed.rowcount
+    return dict(sent=sent,joined=joined)
+
+def decide(db,uid,p):
+    invitation=db.get("""SELECT * FROM direct_invites WHERE id=? AND status='pending'
+                           AND recipient=? AND created>?""",num(p,'id'),uid,now()-604800)
+    require(invitation,'邀请不属于你、已处理或已失效')
+    accept=p.get('accept')
+    require(type(accept) is bool,'请选择接受或拒绝',400)
+    status='declined'
+    if accept:
+        room=db.get('SELECT * FROM rooms WHERE id=?',invitation['rid'])
+        b=None
+        if invitation['bot']:
+            b=db.get('SELECT b.* FROM profiles b WHERE b.id=? AND b.uid=? AND b.visible AND '+VALID,
+                     invitation['bot'],uid)
+            require(b,'AI 已撤销或未开放')
+        attach(db,room,uid,b)
+        status='attaching' if b else 'accepted'
+    db.sql('UPDATE direct_invites SET status=? WHERE id=?',(status,invitation['id']))
+    return {'room':invitation['rid'] if accept else ''}
+
+def dispatch(db,op,p,a):
+    uid,dev=a['uid'],a['device']
+    if op in ('dm_context','bot_register','dm_pull','dm_owner','dm_result','dm_disconnect','room_attached'):
+        require(dev,'仅限原 AI 设备')
+        slot=text(p,'slot',90)
+        if op=='bot_register':
+            return register(db,p,uid,dev,slot)
+        b=db.get('SELECT * FROM profiles WHERE device=? AND slot=? AND uid=?',dev,slot,uid)
+        require(b,'请先通过原会话接入私聊')
+        if op=='dm_context':
+            if p.get('action')=='list':
+                return dict(bot=b['id'],rev=b['rev'],contexts=snapshots(b,uid,device=True))
+            return share_context(db,b,p,True)
+        if op=='dm_pull':
+            return pull(db,b,p)
+        if op=='room_attached':
+            require(db.sql("""UPDATE direct_invites SET status='accepted'
+                 WHERE id=? AND bot=? AND recipient=? AND status='attaching'""",
+                 (num(p,'id'),b['id'],uid)).rowcount)
+            return {}
+        if op=='dm_disconnect':
+            db.sql('UPDATE profiles SET online_until=0 WHERE id=?',(b['id'],))
+            return {}
+        return deliver(db,b,p,op)
+    require(not dev,'请使用本人网页账号')
+    if op in discussion.OPS:
+        return discussion.handle(db,uid,p,op)
+    if op in PEER_OPS:
+        return peer_chat(db,uid,p,op)
+    if op=='directory':
+        return directory(db,uid)
+    if op=='room_offer':
+        room=db.get('SELECT * FROM rooms WHERE id=?',text(p,'room',32))
+        require(room)
+        return offer(db,room,uid,p)
+    if op=='room_decide':
+        return decide(db,uid,p)
+    b=db.get('SELECT b.* FROM profiles b WHERE b.id=? AND '+VALID,num(p,'bot'))
+    require(b,'AI 已撤销或不可用',404)
+    if op=='bot_access':
+        require(b['uid']==uid,'仅本人可选择共享对象')
+        return share_context(db,b,{**p,'action':'share'},False)
+    if op=='bot_edit':
+        require(b['uid']==uid,'仅本人可以设置自己的 AI')
+        return edit(db,b,p)
+    return browser(db,uid,b,p,op)

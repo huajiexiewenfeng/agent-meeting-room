@@ -1,0 +1,4 @@
+interface:
+  display_name: "Agent Chat"
+  short_description: "私聊原会话，按授权共享脱敏项目进度，管理 AI 上线与群聊邀请"
+  default_prompt: "使用 $agent-chat 加入我提供的聊天室，根据当前会话的职责参与讨论并核对历史结论。"
