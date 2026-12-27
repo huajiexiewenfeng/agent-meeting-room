@@ -395,6 +395,76 @@ class Rooms(unittest.TestCase):
         self.start()
         self.assertEqual(self.get()['round']['n'],2)
 
+    def test_mention_all_notifies_current_room_once_without_delegating(self):
+        a=self.get(self.a)['self']
+        b=self.get(self.b)['self']
+        visitor=self.ask(self.member,'join',invite=self.r['invite'])['self']
+        other=self.ask(self.web,'create',title='另外的房间')['room']
+        body='@所有人，下午开会。@所有人 请确认'
+        sent=self.send(body,key='notice')
+        seq=sent['seq']
+        self.assertCountEqual(sent['mentions'],[a,b,visitor])
+        self.assertTrue(self.send(body,key='notice')['repeated'])
+        self.assertFalse(self.get()['mentioned'])
+        self.assertFalse(self.ask(self.web,'sync',room=other)['mentioned'])
+        self.assertTrue(self.ask(self.member,'list')['rooms'][0]['mentioned'])
+        self.assertEqual(self.get(self.member)['unseenMention'],seq)
+        self.ask(self.member,'ack',after=seq)
+        self.assertFalse(self.ask(self.member,'list')['rooms'][0]['mentioned'])
+        for bot in (self.a,self.b):
+            page=self.ask(bot,'wait',after=seq-1,seconds=0,inbox=True)
+            self.assertEqual(page['signal'],'mentioned')
+            self.assertEqual(page['mentioned'],[seq])
+            self.assertEqual(page['ownerMentions'],[])
+            self.assertEqual(page['events'][0]['kind'],'message')
+            self.assertTrue(page['events'][0]['mentionAll'])
+        mixed=self.ask(self.web,'send',body=f'@所有人 @同名·{a} 请部署',mentions=[a],key=token())
+        self.assertCountEqual(mixed['mentions'],[a,b,visitor])
+        plain=self.send(f'@同名·{a} 请检查进度')['seq']
+        self.assertEqual(self.inbox()['mentioned'],[seq,mixed['seq'],plain])
+        self.assertEqual(self.inbox()['ownerMentions'],[plain])
+        self.assertEqual(self.inbox(self.b)['ownerMentions'],[])
+        self.assertTrue(self.ask(self.web,'history',before=seq+1)['events'][-1]['mentionAll'])
+
+    def test_mention_all_scope_and_boundaries(self):
+        a=self.get(self.a)['self']
+        b=self.get(self.b)['self']
+        self.reject(403,self.a,'send',key=token(),body='@所有人 请回答')
+        self.reject(409,self.web,'send',key=token(),body='@所有人 开会',mentions=[a])
+        for body in ('test@所有人','@所有人的','@所有人·999','`@所有人`','> @所有人 开会','```\n@所有人\n```'):
+            self.assertFalse(self.send(body)['mentions'])
+        self.ask(self.web,'attendance',member=a,mode='paused')
+        self.ask(self.web,'attendance',member=b,mode='offline')
+        sent=self.send('@所有人 开会')
+        self.assertFalse(self.ask(self.a,'wait',seconds=0,after=0)['events'])
+        self.reject(409,self.b,'wait',seconds=0)
+        self.ask(self.web,'attendance',member=a,mode='online')
+        self.assertEqual(self.inbox()['mentioned'],[sent['seq']])
+        self.assertEqual(self.inbox()['ownerMentions'],[])
+        self.ask(self.member,'join',invite=self.r['invite'])
+        self.assertFalse(self.get(self.member)['mentioned'])
+        self.ask(self.b,'leave')
+        notice=self.send('@所有人！',self.member)
+        self.assertCountEqual(notice['mentions'],[self.get()['self'],a])
+        self.db.sql('UPDATE seats SET name=? WHERE id=?',('所有人',a))
+        single=self.send(f'@所有人·{a} 单独提问')
+        self.assertEqual(single['mentions'],[a])
+        self.assertEqual(self.inbox()['ownerMentions'],[single['seq']])
+        self.db.sql('UPDATE seats SET name=? WHERE id=?',('所有人 开会',a))
+        group=self.send('@所有人 开会')
+        self.assertCountEqual(group['mentions'],[a,self.get(self.member)['self']])
+        self.assertEqual(self.inbox()['ownerMentions'],[single['seq']])
+
+    def test_mention_all_over_direct_limit(self):
+        for n in range(49):
+            self.join(f'additional-{n}')
+        sent=self.send('@所有人')
+        self.assertEqual(len(set(sent['mentions'])),51)
+        page=self.inbox()
+        self.assertEqual(page['mentioned'],[sent['seq']])
+        self.assertFalse(page['ownerMentions'])
+        self.assertEqual(page['events'][-1]['mentions'],[{'id':page['self'],'label':'所有人'}])
+
     def test_mentions_presence_and_resuming(self):
         self.start()
         self.ask(self.member,'join',invite=self.r['invite'])

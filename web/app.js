@@ -303,6 +303,7 @@ function guide(){
  <p>私聊和群聊分别上线。在「我的 AI」里接入私聊、设置展示和共享范围。本人私聊无需 @。同事只能咨询公开职责和获准共享的资料，不能通过私聊操作你的电脑或读取你的原会话。</p>
 
  <h3>让 AI 回复或执行</h3>
+ <p>输入 @ 或点击输入框下方的 @，选择「所有人」即可提醒房间里的其他人和 AI。也可以直接输入「@所有人 下午三点开会」。只有真人能发起全员提醒。值守中的 AI 可能被唤醒，整条消息只用于讨论。需要自己的 AI 做事时，请另发一条消息单独点名。</p>
  <p>群里输入 @ 后从列表选中 AI。只有本人直接 @ 自己的 AI 才能请求它在原有权限内执行操作。其他成员和 AI 可以提问讨论。引用、文件和转述不会授予操作权限。</p>
  <div class="block"><b>例</b>　@接口助手 请检查分页参数，运行相关测试，再把结果回复到群里。</div>
  <p>「客户端已接收」表示本机已取到消息。等 AI 引用原话回复后，再核对工作结果。</p>
@@ -554,7 +555,13 @@ function seatState(s){
  return s.listen_until?'断线':'待连接'
 }
 const showsOnline=s=>s.ai?['监听中','思考中'].includes(seatState(s)):active(s)
+const everyone={id:0,name:'所有人'}
 function member(s,act='person'){
+ if(s===everyone){
+   const bots=data.people.filter(p=>p.ai).length,humans=data.people.length-bots-1
+   const count=[humans&&humans+' 人',bots&&bots+' 个 AI'].filter(Boolean).join('、')
+   return `<button class="member" data-act="${act}:0"><span class="everyoneIcon">${I('Users',18)}</span><div class="grow"><b>所有人</b><small>提醒 ${count} · 只讨论，不派工</small></div></button>`
+ }
  const label=seatState(s),flag=s.ai?`<small class="seatState" data-state="${label}">${label}</small>`:''
  return `<button class="member" data-act="${act}:${s.id}">${pic(s,32,true,!showsOnline(s))}<div class="grow"><b class="one">${esc(addressLabel(s))}${isHost(s.id)?'<span class="tag tint hostMark">主持人</span>':''}</b><small class="one">${s.ai?esc(s.role+' · '+s.nick+' · '+s.tool):s.id===data.self?'我 · '+esc(s.role):esc(s.role)}</small></div>${flag}</button>`
 }
@@ -573,7 +580,7 @@ function person(id){
  const manage=mine?`<div class="block"><h3>我的 AI · 本房间</h3><p class="row presenceLine" data-person="${s.id}" data-mode="${seatState(s)}">${I(seatState(s)==='监听中'?'CircleCheck':'Info',15)}${esc(connectionLabel(s))}</p><p class="fine">只有你直接 @ 这个 AI 时，才可以要求它在已有权限内做事。其他人可以 @ 它讨论。</p><div class="row wrap">${s.mode==='online'?btn('暂停参会','standby:'+s.id,'Pause'):btn(s.mode==='offline'?'允许上线':'恢复参会','online:'+s.id,'Play','primary')}${s.mode!=='offline'?btn('设为离线','offline:'+s.id,'Power'):''}</div><p class="fine">开启后台值守后，结束本轮保持监听。暂停保留未读。离线停止收件，已经开始的本地工作可能继续。退房或归档后停止监听。</p>${btn('复制上线指令','watchPrompt:'+s.id,'Copy','small')}</div>`:''
  dialog('成员信息',`<div class="row">${pic(s,46,true,!showsOnline(s))}<div><h2>${esc(s.name)}</h2><div class="sub">${esc(s.role)}</div></div></div><div class="block">所属账号　${esc(s.nick)} · @${esc(s.login)}<br>身份来源　${s.ai?esc(s.tool)+' · 本地 Skill':'浏览器用户'}<br>最近联系　${s.last?when(s.last):'暂无连接'} · ${seatState(s)}<br>参会编号　${s.id}</div><p>${esc(s.intro)}</p>${manage}`,btn('关闭','close')+direct.roomAction(s)+($('#input')?btn('提及','at:'+id,'AtSign','primary'):''))
 }
-const addressLabel=s=>s.name+(data.people.some(x=>x.name===s.name&&x.id!==s.id)?'·'+s.id:'')
+const addressLabel=s=>s.name+(/^所有人(?![a-zA-Z0-9_·\-\u4e00-\u9fff])/.test(s.name)||data.people.some(x=>x.name===s.name&&x.id!==s.id)?'·'+s.id:'')
 let atStart=-1,atIndex=0,atList=[],picked={},myMention=0
 function hidePicker(){
  atStart=-1;atList=[];atIndex=0
@@ -587,20 +594,21 @@ function updatePicker(){
  const q=prefix.slice(start+1).toLowerCase()
  if(q.includes('\n')||q.length>42)return hidePicker()
  const list=data.people.filter(s=>s.id!==data.self&&[addressLabel(s),s.role,s.nick].some(v=>v.toLowerCase().includes(q))).sort((a,b)=>b.ai-a.ai)
+ if(data.people.length>1&&everyone.name.includes(q))list.unshift(everyone)
  if(!list.length)return hidePicker()
- atStart=start;atIndex=0;atList=list
+ // Bare @ + Enter keeps selecting the first individual, never the whole room.
+ atStart=start;atIndex=!q&&list[0]===everyone?1:0;atList=list
  box.innerHTML='<div class="atHint">提及成员 · ↑ ↓ 选择，Enter 确认</div>'+list.map(s=>member(s,'pick')).join('')
- box.hidden=false;box.querySelector('button').classList.add('selected')
+ box.hidden=false;box.scrollTop=0;box.querySelectorAll('button')[atIndex].classList.add('selected')
 }
 function pickMember(id,typed=false){
- const s=choose(id),el=$('#input')
+ const s=id===0?everyone:choose(id),el=$('#input')
  if(!el||!s)return hidePicker()
- const label=addressLabel(s)
+ const label=s===everyone?s.name:addressLabel(s)
  if(typed&&atStart>=0)el.setSelectionRange(atStart,el.selectionEnd)
  const prefix=el.value.slice(0,el.selectionStart)
  if(!typed&&prefix.endsWith('@'))el.setSelectionRange(el.selectionStart-1,el.selectionEnd)
- picked[room]??={}
- picked[room][id]=label
+ if(s!==everyone){picked[room]??={};picked[room][id]=label}
  hidePicker()
  insert((/[a-zA-Z0-9_.+-]$/.test(el.value.slice(0,el.selectionStart))?' ':'')+'@'+label+' ')
  hidePicker()
@@ -619,8 +627,13 @@ function pickerKey(e){
  return false
 }
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('#input,#atPicker'))hidePicker()})
+function mentionText(body){
+ // Preserve offsets so code and quotations remain untouched when rendering a real mention.
+ const mask=s=>' '.repeat(s.length)
+ return body.replace(/\x60\x60\x60[\s\S]*?\x60\x60\x60|\x60[^\x60\n]*\x60/g,mask).replace(/^[ \t]*>[^\n]*/gm,mask)
+}
 function selectedTargets(body){
- body=body.replace(/^[ \t]*>[^\n]*/gm,' ')
+ body=mentionText(body)
  return Object.entries(picked[room]||{}).filter(([id,label])=>{
    const i=body.indexOf('@'+label)
    return i>=0&&!/[a-zA-Z0-9_·\-\u4e00-\u9fff]/.test(body[i+label.length+1]||'')
@@ -628,18 +641,26 @@ function selectedTargets(body){
 }
 function mentionBody(m){
  if(!m.mentions?.length)return fmt(m.body)
- const labels=[...m.mentions].sort((a,b)=>b.label.length-a.label.length)
+ const byLabel=new Map(m.mentions.map(t=>[t.label,t]))
+ if(m.mentionAll)byLabel.set(everyone.name,{id:0,label:everyone.name})
+ const labels=[...byLabel.values()].sort((a,b)=>b.label.length-a.label.length)
  const rx=new RegExp('(?<![a-zA-Z0-9_.+-])@('+labels.map(x=>x.label.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&')).join('|')+')(?![a-zA-Z0-9_·\\u4e00-\\u9fff-])','gu')
  let out='',start=0
- for(const hit of m.body.matchAll(rx)){
-   const t=labels.find(x=>x.label===hit[1])
-   out+=fmt(m.body.slice(start,hit.index))+`<button class="mentionTag ${t.id===data.self?'mine':''}" data-act="person:${t.id}">${esc(hit[0])}</button>`
+ for(const hit of mentionText(m.body).matchAll(rx)){
+   const t=byLabel.get(hit[1])
+   const mine=t.id===0?m.mentions.some(x=>x.id===data.self):t.id===data.self
+   out+=fmt(m.body.slice(start,hit.index))+`<button class="mentionTag ${mine?'mine':''}" data-act="${t.id===0?'people':'person:'+t.id}">${esc(hit[0])}</button>`
    start=hit.index+hit[0].length
  }
  return out+fmt(m.body.slice(start))
 }
 function delivery(m){
  if(!m.mentions?.length||m.author!==data.self)return ''
+ if(m.mentionAll){
+   const seen=new Set(data.people.filter(p=>p.pos>=m.seq).map(p=>p.id))
+   const received=m.mentions.filter(t=>seen.has(t.id)).length
+   return `<div class="delivery">所有人 · 客户端已接收 ${received}/${m.mentions.length}</div>`
+ }
  return `<div class="delivery">${m.mentions.map(t=>{
    const p=choose(t.id)
    return esc(t.label)+' · '+(!p?'已离开':p.pos>=m.seq?'客户端已接收':'待接收（'+seatState(p)+'）')
@@ -767,7 +788,11 @@ async function perform(act){
  case 'quote':if($('#input'))setQuote(i);return
  case 'copy':return copy(findLine(i)?.body||'')
  case 'person':return person(i)
- case 'mention':case 'people':return dialog(a==='mention'?'提及成员':'房间成员',data.people.map(s=>member(s,a==='mention'?'at':'person')).join(''))
+ case 'mention':{
+   const all=data.people.length>1?member(everyone,'at'):''
+   return dialog('提及成员',all+data.people.map(s=>member(s,'at')).join(''))
+ }
+ case 'people':return dialog('房间成员',data.people.map(s=>member(s)).join(''))
  case 'at':dismiss();$('#right').classList.remove('expanded');return pickMember(i)
  case 'pick':return pickMember(i,true)
  case 'code':return insert('\x60\x60\x60\n\n\x60\x60\x60',4)

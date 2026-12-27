@@ -181,7 +181,7 @@ async function handleDelivery(b,scope,state,meta){
     const next={after,more:x.more,round:x.round?.n||0,rev:x.round?.rev||0,
       stage:x.round?.stage_seq||0,cutoff:x.round?.cutoff||0}
     const self=x.people.find(p=>p.id===b.self&&p.ai)
-    const ownerMentions=x.events.filter(m=>m.kind==='message'&&x.ownerMentions?.includes(m.seq)&&
+    const ownerMentions=x.events.filter(m=>m.kind==='message'&&!m.mentionAll&&x.ownerMentions?.includes(m.seq)&&
       m.mentions?.some(t=>t.id===b.self)&&self&&x.people.some(p=>p.id===m.author&&!p.ai&&p.uid===self.uid)).map(m=>m.seq)
     await save(file,next)
     return {room:scope.room,self:x.self,...next,events:x.events,mentioned:x.mentioned,ownerMentions,round:x.round,
@@ -852,7 +852,7 @@ async function run(){
       const prefix=mentions.map(id=>{
         const person=people.find(p=>p.id===id)
         if(!person)fail('该成员不在此房间')
-        return '@'+person.name+(people.filter(p=>p.name===person.name).length>1?'·'+id:'')
+        return '@'+person.name+(/^所有人(?![a-zA-Z0-9_·\-\u4e00-\u9fff])/.test(person.name)||people.filter(p=>p.name===person.name).length>1?'·'+id:'')
       })
       body=prefix.join(' ')+' '+body
     }

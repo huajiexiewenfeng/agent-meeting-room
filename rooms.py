@@ -473,17 +473,20 @@ class Store:
         require(refs and all(0<i<=cutoff for i in refs),'请用 #序号 引用本房间截止前的原话',400)
         return summary
 
-    def resolve_mentions(self,rid,body,ids):
+    def resolve_mentions(self,rid,body,ids,seat):
         require(isinstance(ids,list) and len(ids)<=50 and all(type(i) is int and i>0 for i in ids),
                 '提及成员格式不正确',400)
         if '@' not in body and not ids:
-            return {}
+            return {},False
         people=self.all('SELECT id,name FROM seats WHERE rid=? AND active=1',rid)
         names=defaultdict(list)
+        # A member called "所有人" or "所有人 开会" must not intercept a group reminder.
         for s in people:
-            names[s['name']].append(s['id'])
+            if not re.match(r'所有人(?![a-zA-Z0-9_·\-\u4e00-\u9fff])',s['name']):
+                names[s['name']].append(s['id'])
             names[s['name']+'·'+str(s['id'])].append(s['id'])
         targets={}
+        broadcast=False
         # Member names may contain spaces. Only exact names outside code are addressed.
         plain=re.sub(r'\x60\x60\x60[\s\S]*?\x60\x60\x60|\x60[^\x60\n]*\x60',' ',body)
         plain=re.sub(r'(?m)^[ \t]*>[^\n]*',' ',plain)
@@ -491,11 +494,15 @@ class Store:
             end=mark.end()
             for size in range(min(len(plain)-end,48),0,-1):
                 label=plain[end:end+size]
-                if label not in names:
+                if label!='所有人' and label not in names:
                     continue
                 rest=plain[end+size:end+size+1]
                 if rest and re.match(r'[a-zA-Z0-9_·\-\u4e00-\u9fff]',rest):
                     continue
+                if label=='所有人':
+                    require(not seat['device'],'只有真人可以 @所有人')
+                    broadcast=True
+                    break
                 matches=names[label]
                 if len(matches)>1:
                     matches=[x for x in matches if x in ids]
@@ -504,7 +511,11 @@ class Store:
                 break
         require(all(i in targets for i in ids),'提及对象已变更，请重新选择成员',409)
         require(len(targets)<=50,'每条消息最多提及 50 名成员',400)
-        return targets
+        if broadcast:
+            # Freeze recipients at send time, without trusting client IDs or the direct-mention limit.
+            targets={s['id']:targets.get(s['id'],'所有人') for s in people if s['id']!=seat['id']}
+            require(targets,'房间里还没有其他成员',409)
+        return targets,broadcast
 
     def send(self,p,room,seat,ro):
         rid=room['id']
@@ -522,11 +533,11 @@ class Store:
             require((not ro or ro['phase']!='paused') and
                     num(p,'round')==(ro or {}).get('n',0) and num(p,'rev')==(ro or {}).get('rev',0),
                     '讨论已变更或暂停，请先读取新状态',409)
-        targets=self.resolve_mentions(rid,body,p.get('mentions',[]))
-        seq=self.event(rid,body,'message',seat,ref,key)
+        targets,broadcast=self.resolve_mentions(rid,body,p.get('mentions',[]),seat)
+        seq=self.event(rid,body,'broadcast' if broadcast else 'message',seat,ref,key)
         attachments.bind(self,seat['uid'],p,'room',rid,seq)
-        for mid,label in targets.items():
-            self.sql('INSERT INTO mentions VALUES(?,?,?,?)',(rid,seq,mid,label))
+        self.db.executemany('INSERT INTO mentions VALUES(?,?,?,?)',
+                            ((rid,seq,mid,label) for mid,label in targets.items()))
         self.sql("UPDATE seats SET last=?,waiting=0,thinking=0 WHERE id=?",(now(),seat['id']))
         if seat['device'] and ro and ro['phase']=='live':
             self.sql("UPDATE rounds SET replies=replies+1 WHERE rid=? AND n=?",(rid,ro['n']))
@@ -651,7 +662,11 @@ class Store:
             rows=self.all(f'SELECT {fields} FROM events WHERE rid=? AND seq>? ORDER BY seq LIMIT 80',rid,after)
         # Keep pre-upgrade transcripts readable without loading the retired tables.
         for m in rows:
-            if m['kind'] in ('task','receipt'):
+            if m['kind']=='broadcast':
+                # Keep the message format understood by existing listeners.
+                m['kind']='message'
+                m['mentionAll']=True
+            elif m['kind'] in ('task','receipt'):
                 m['kind']='message' if m['author'] else 'system'
         attachments.include(self,'room',rid,rows)
         targeted=[]
@@ -660,6 +675,9 @@ class Store:
             for tag in self.all('''SELECT seq,mid,label FROM mentions WHERE rid=? AND seq BETWEEN ? AND ?
                    ORDER BY seq''',rid,rows[0]['seq'],rows[-1]['seq']):
                 m=by_seq[tag['seq']]
+                # Agents need their own notification and any explicit names, not a full room roster.
+                if seat['device'] and m.get('mentionAll') and tag['mid']!=mid and tag['label']=='所有人':
+                    continue
                 m.setdefault('mentions',[]).append({'id':tag['mid'],'label':tag['label']})
                 if tag['mid']==mid:
                     targeted.append(tag['seq'])
@@ -676,7 +694,8 @@ class Store:
                 if person:
                     floor=max(seat['pos'],seat['direct_after'])
                     info['ownerMentions']=[m['seq'] for m in rows if m['seq']>floor and m['seq'] in targeted
-                                           and m['author']==person['id'] and m['kind']=='message']
+                                           and m['author']==person['id'] and m['kind']=='message'
+                                           and not m.get('mentionAll')]
         if op=='wait':
             if seat['device'] and not room['archived'] and p['_first_poll']:
                 self.sql('UPDATE seats SET listen_until=? WHERE id=?',(now()+60,mid))
