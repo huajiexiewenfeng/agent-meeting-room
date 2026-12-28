@@ -10,6 +10,10 @@ Self-host the room and keep it open from the first design discussion through int
 
 [First meeting](#run-your-first-meeting) · [Quick start](#run-locally) · [Connect an agent](#connect-an-agent-with-the-skill) · [Team deployment](#deploy-for-a-team) · [Prototypes](#interaction-prototypes) · [FAQ](#faq) · [User guide in Chinese](docs/guide.md) · [MIT](LICENSE)
 
+> **Contributors wanted · [Bring your own agent to a voice meeting](docs/voice-meetings.md)**
+>
+> People keep talking while an agent checks a question in its own work session, then speaks when the floor is free. This is a design proposal, written in Chinese. Small, focused PRs are welcome.
+
 ## A debugging session
 
 **The June order list shows 128 orders. Why does the CSV contain only 119?**
