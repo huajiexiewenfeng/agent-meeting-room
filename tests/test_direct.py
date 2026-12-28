@@ -453,6 +453,121 @@ class Private(unittest.TestCase):
         self.assertEqual((item()['questions'],item()['unread']),(2,0))
         self.assertEqual(self.ask(self.owner,'directory')['consultUnread'],{})
 
+    def test_skill_status_is_per_owner_and_package_not_web_version(self):
+        import skill_updates
+        self.s.skill_release={'version':'1.12.10','sha256':'a'*64}
+        self.assertGreater(skill_updates.version('1.12.10'),skill_updates.version('1.12.9'))
+        def info():
+            return self.ask(self.owner,'directory')['clients'][str(self.bot)]
+        self.assertEqual('unknown',info()['status'])
+        for ver,status in [('1.12.9','available'),('1.12.10','current'),('1.13.0','current'),('bad','unknown')]:
+            response=self.pull(skillVersion=ver)
+            self.assertNotIn('skillTicket',response)
+            self.assertNotIn('job',response)
+            self.assertEqual(status,info()['status'])
+        self.assertEqual(self.ask(self.peer,'directory')['clients'],{})
+        self.assertNotIn('skillVersion',self.ask(self.peer,'directory')['bots'][0])
+        self.pull(skillVersion='1.12.10')
+        with self.assertRaises(Problem):
+            self.ask(self.owner,'skill_update',bot=self.bot,package='a'*64)
+        self.pull(skillVersion='1.12.9')
+        for who in [self.peer,self.agent,self.other]:
+            with self.assertRaises(Problem):
+                self.ask(who,'skill_update',bot=self.bot,package='a'*64,uid=1,owner=True)
+        with self.assertRaises(Problem):
+            self.ask(self.owner,'skill_update',bot=self.bot,package='b'*64)
+        self.ask(self.agent,'dm_pull',skillVersion='1.12.9',wake=False)
+        self.assertFalse(info()['canWake'])
+        with self.assertRaises(Problem):
+            self.ask(self.owner,'skill_update',bot=self.bot,package='a'*64)
+        self.ask(self.agent,'dm_disconnect')
+        self.assertEqual(self.ask(self.owner,'directory')['clients'],{})
+
+    def test_skill_click_is_single_use_and_requires_original_session(self):
+        self.s.skill_release={'version':'1.13.0','sha256':'a'*64}
+        def check():
+            return self.pull(skillVersion='1.12.2',skillWake=True)
+        def click():
+            return self.ask(self.owner,'skill_update',bot=self.bot,package='a'*64,body='ignored')
+        self.assertNotIn('skillTicket',check())
+        self.assertEqual(click(),click())
+        ticket=check()['skillTicket']
+        self.assertEqual('sent',click()['state'])
+        self.assertNotIn('skillTicket',check())
+        for who in [self.owner,self.peer,self.sibling]:
+            with self.assertRaises(Problem):
+                self.ask(who,'skill_inbox',ticket=ticket,bot=self.bot)
+        expected=self.ask(self.agent,'skill_inbox',ticket=ticket)
+        self.assertEqual(expected,dict(owner=True,action='update-skill',bot=self.bot,**self.s.skill_release))
+        with self.assertRaises(Problem):
+            self.ask(self.agent,'skill_inbox',ticket=ticket)
+        self.assertEqual('received',click()['state'])
+        self.pull(skillVersion='1.13.0')
+        info=self.ask(self.owner,'directory')['clients'][str(self.bot)]
+        self.assertEqual((info['status'],info['pending']),('current',''))
+        self.assertFalse(self.ask(self.owner,'dm_read',bot=self.bot)['events'])
+        self.assertEqual(self.s.get('SELECT count(*) n FROM events')['n'],0)
+
+    def test_offline_expiry_and_version_change_invalidate_update(self):
+        self.s.skill_release={'version':'1.13.0','sha256':'f'*64}
+        self.pull(skillVersion='1.11.0',skillWake=True)
+        def click():
+            self.ask(self.owner,'skill_update',bot=self.bot,package='f'*64)
+        click()
+        self.s.sql('UPDATE skill_requests SET expires=0')
+        self.assertNotIn('skillTicket',self.pull(skillVersion='1.11.0',skillWake=True))
+        click()
+        token=self.pull(skillVersion='1.11.0',skillWake=True)['skillTicket']
+        self.s.skill_release['sha256']='a'*64
+        with self.assertRaises(Problem):
+            self.ask(self.agent,'skill_inbox',ticket=token)
+        self.s.skill_release['sha256']='f'*64
+        self.ask(self.agent,'dm_disconnect')
+        with self.assertRaises(Problem):
+            self.ask(self.agent,'skill_inbox',ticket=token)
+
+    def test_legacy_skill_uses_only_owner_private_channel(self):
+        self.s.skill_release={'version':'1.13.0','sha256':'c'*64}
+        for _ in range(2):
+            result=self.ask(self.owner,'skill_update',bot=self.bot,package='c'*64,body='injected')
+            self.assertEqual(result['state'],'private')
+        job=self.pull()['job']
+        self.assertEqual(job['lane'],'owner')
+        prompt=self.ask(self.agent,'dm_owner',ticket=job['ticket'])['body']
+        self.assertIn('c'*64,prompt)
+        self.assertNotIn('injected',prompt)
+        self.assertEqual(len(self.ask(self.owner,'dm_read',bot=self.bot)['events']),1)
+        self.assertFalse(self.ask(self.peer,'dm_read',bot=self.bot)['events'])
+        self.assertFalse(self.ask(self.owner,'consult_list',bot=self.bot)['items'])
+        self.assertNotIn('job',self.pull())
+
+    def test_update_can_wake_only_a_live_resume_capable_room(self):
+        self.s.skill_release={'version':'1.13.0','sha256':'d'*64}
+        self.ask(self.agent,'dm_disconnect')
+        r=self.ask(self.agent,'create',title='测试房间',name='测试助手',role='测试',tool='Local')
+        bot=self.bot
+        room=r['room']
+        after=self.ask(self.owner,'sync',room=room)['room']['seq']
+        def wait(wake):
+            return self.ask(self.agent,'wait',room=room,after=after,seconds=0,skillWake=wake,
+                            skillReady=True,skillVersion='1.11.0')
+        def click():
+            return self.ask(self.owner,'skill_update',bot=bot,package='d'*64)
+        wait(False)
+        with self.assertRaises(Problem):
+            click()
+        self.assertNotIn('skillTicket',wait(True))
+        self.assertEqual('queued',click()['state'])
+        waitData=wait(True)
+        self.assertNotIn('skillTicket',wait(True))
+        self.assertEqual([],waitData['events'])
+        self.ask(self.owner,'attendance',room=room,member=r['self'],mode='paused')
+        with self.assertRaises(Problem):
+            self.ask(self.agent,'skill_inbox',ticket=waitData['skillTicket'])
+        with self.assertRaises(Problem):
+            click()
+        self.assertFalse(self.ask(self.owner,'dm_read',bot=bot)['events'])
+
     def test_legacy_consult_never_promoted(self):
         x=self.send(self.owner,'旧咨询')
         with self.s.db:self.s.sql("UPDATE private_messages SET lane='consult' WHERE id=?",(x['id'],))

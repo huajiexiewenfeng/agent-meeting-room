@@ -725,3 +725,18 @@ details summary{color:var(--blue)}
  .consultView .fromline{flex-wrap:wrap;gap:5px}
  #consultContact button{white-space:nowrap;padding-inline:10px}
 }
+
+/* Skill versions belong only to the signed-in owner. */
+.navTabs sup.skillHint{background:#ffbe59;box-shadow:0 0 0 1px #172039;top:3px;right:2px}
+.skillCard,.skillLink,.skillCurrent{display:flex;align-items:center;gap:12px}
+.skillCard{margin-top:12px;padding:14px 16px;background:#fff9ed;border:1px solid #f2dfbc;border-radius:12px;color:#814706}
+.skillCard.pending{background:#f4f5ff;border-color:#e5e5fa;color:#46459a}
+.skillCard b,.skillLink{font-size:14px;font-weight:600}
+.skillCard small{display:block;margin-top:4px;font-size:12.5px;line-height:1.55;color:var(--sub)}
+.skillCard .btn{flex:none;white-space:nowrap}
+.skillCurrent{gap:6px;color:var(--sub);margin:12px 2px 0;font-size:12.5px}
+.skillCurrent svg{color:#10745c}
+.skillLink{width:100%;text-align:left;margin:8px 0;padding:12px;background:#f3f4fc;color:#4540ab;border-radius:9px}
+.skillLink b{color:var(--ink)}
+@media(max-width:520px){.skillCard{padding:12px;gap:8px;flex-wrap:wrap}.skillCard .grow{flex-basis:180px}.skillCard .btn{height:37px}}
+@media(max-width:520px){.botIdentity .row:has(.roomStatus){flex-wrap:wrap}.botIdentity .presence.roomStatus{display:inline-flex}}

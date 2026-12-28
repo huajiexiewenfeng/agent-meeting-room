@@ -9,6 +9,7 @@ import re
 import secrets
 import attachments
 import discussion
+import skill_updates
 from rooms import require, text, num, now, Problem
 
 DDL = """
@@ -55,11 +56,11 @@ VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.d
                    AND c.expiry>CAST(strftime('%s','now') AS INTEGER))"""
 PEER_OPS = {'peer_send','peer_read','peer_ack'}
 CONSULT_OPS = {'consult_list','consult_read','consult_ack'}
-OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'dm_context','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
+OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'skill_update','skill_inbox','dm_context','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
        'dm_owner','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
 
 def setup(db):
-    db.db.executescript(DDL+attachments.DDL+discussion.DDL)
+    db.db.executescript(DDL+attachments.DDL+discussion.DDL+skill_updates.DDL)
     # Existing history and AI replies are quiet. Only new shared questions opt in.
     if 'owner_unread' not in {r['name'] for r in db.sql('PRAGMA table_info(consult_entries)')}:
         db.sql("ALTER TABLE consult_entries ADD COLUMN owner_unread INTEGER NOT NULL DEFAULT 0")
@@ -118,6 +119,8 @@ def directory(db,uid):
     bots=db.all("""SELECT b.* FROM profiles b WHERE (b.visible OR b.uid=? OR
             EXISTS(SELECT 1 FROM private_threads t WHERE t.bot=b.id AND t.viewer=?)) AND """+VALID,uid,uid)
     profiles=[public(b,uid) for b in bots]
+    skills={str(b['id']):info for b in bots if b['uid']==uid
+            if (info:=skill_updates.inspect(db,b['id'])[0])}
     # Keep these separate from the owner's own private messages and the public bot cards.
     pending=db.all("""SELECT t.bot,count(*) AS n FROM consult_entries c
         JOIN private_threads t ON t.id=c.tid JOIN profiles b ON b.id=t.bot
@@ -128,7 +131,8 @@ def directory(db,uid):
         LEFT JOIN profiles b ON b.id=i.bot WHERE i.recipient=? AND i.status='pending'
         AND i.created>? AND r.archived=0 ORDER BY i.id DESC""",uid,now()-604800)
     return dict(people=people,bots=profiles,recent=items,peers=peer_recent(db,uid),invitations=invitations,
-                reviews=discussion.incoming(db,uid),consultUnread={str(r['bot']):r['n'] for r in pending})
+                reviews=discussion.incoming(db,uid),skill=db.skill_release,clients=skills,
+                consultUnread={str(r['bot']):r['n'] for r in pending})
 
 def peer_recent(db,uid):
     return db.all("""WITH mine AS (
@@ -395,6 +399,7 @@ def pull(db,b,p):
         return dict(enabled=False)
     wake=p.get('wake') is True
     db.sql('UPDATE profiles SET online_until=?,wake=? WHERE id=?',(now()+30,wake,bot))
+    skill_updates.report(db,bot,0,p,wake)
     info=dict(enabled=True,bot=bot,name=b['name'],role=b['role'],intro=b['intro'],
               scope=json.loads(b['scope']),code=bool(b['code']),joins=[])
     if wake:
@@ -413,6 +418,8 @@ def pull(db,b,p):
            AND NOT EXISTS (SELECT 1 FROM private_messages x WHERE x.tid=t.id AND x.state='reading')
          ORDER BY m.id LIMIT 1""",bot,wake)
     if not m:
+        if wake and not info['joins']:
+            skill_updates.offer(db,bot,0,p,info)
         return info
     owner=m['lane']=='owner'
     if not accessible(b,m['viewer']) or owner!=(b['uid']==m['viewer']):
@@ -523,13 +530,15 @@ def decide(db,uid,p):
 
 def dispatch(db,op,p,a):
     uid,dev=a['uid'],a['device']
-    if op in ('dm_context','bot_register','dm_pull','dm_owner','dm_result','dm_disconnect','room_attached'):
+    if op in ('skill_inbox','dm_context','bot_register','dm_pull','dm_owner','dm_result','dm_disconnect','room_attached'):
         require(dev,'仅限原 AI 设备')
         slot=text(p,'slot',90)
         if op=='bot_register':
             return register(db,p,uid,dev,slot)
         b=db.get('SELECT * FROM profiles WHERE device=? AND slot=? AND uid=?',dev,slot,uid)
         require(b,'请先通过原会话接入私聊')
+        if op=='skill_inbox':
+            return skill_updates.inbox(db,b,p)
         if op=='dm_context':
             if p.get('action')=='list':
                 return dict(bot=b['id'],rev=b['rev'],contexts=snapshots(b,uid,device=True))
@@ -560,6 +569,8 @@ def dispatch(db,op,p,a):
         return decide(db,uid,p)
     b=db.get('SELECT b.* FROM profiles b WHERE b.id=? AND '+VALID,num(p,'bot'))
     require(b,'AI 已撤销或不可用',404)
+    if op=='skill_update':
+        return skill_updates.request(db,uid,b,p)
     if op in CONSULT_OPS:
         return consultation(db,uid,b,p,op)
     if op=='bot_access':

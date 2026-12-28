@@ -15,9 +15,10 @@ from urllib.parse import urlsplit, unquote
 
 from rooms import Store, Problem, require
 import attachments
+import skill_updates
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.12.0'
+VERSION='1.13.0'
 
 def skill_zip():
     bundle=io.BytesIO()
@@ -115,7 +116,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/chat/file/'):
             return self.download(path)
         if path=='/chat/health':
-            self.deliver({'service':'agent-chat','version':VERSION,'ok':True})
+            self.deliver({'service':'agent-chat','version':VERSION,'skill':self.server.store.skill_release,'ok':True})
         elif path=='/chat/agent-chat.zip':
             self.deliver(self.server.bundle,'application/zip')
         elif path in ('/chat/','/chat/index.html','/chat/app.js','/chat/ui.css','/chat/logo.svg'):
@@ -198,6 +199,7 @@ def make_server(state,origin,port=0,fd=None):
     httpd.origin=origin or 'http://127.0.0.1:'+str(httpd.server_port)
     httpd.bundle=skill_zip()
     httpd.store=Store(state)
+    httpd.store.skill_release=skill_updates.release(httpd.bundle)
     return httpd
 
 if __name__=='__main__':

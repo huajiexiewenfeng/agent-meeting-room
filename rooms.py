@@ -80,6 +80,7 @@ def as_dict(cursor):
     return dict(row) if row else None
 
 import direct
+import skill_updates
 import attachments
 import discussion
 
@@ -105,6 +106,7 @@ class Store:
                     # Older unread mentions are conversation history, never new instructions.
                     self.db.execute('UPDATE seats SET direct_after=COALESCE((SELECT seq FROM rooms WHERE id=seats.rid),0)')
         self.sql = self.db.execute
+        self.skill_release=None
         direct.setup(self)
         self.cv = threading.Condition()
         self.counts = defaultdict(deque)
@@ -189,11 +191,11 @@ class Store:
                 with self.db:
                     result=self.dispatch(op,p,raw,agent)
                 if op!='wait':
-                    if op in ('room_offer','room_decide','send','create','join','leave','publish','start','resume','pause','end','retry','assign','archive','overview','digest','revoke','logout','attendance','local_state','stop_listener','snapshot','stage','finish'):
+                    if op in ('skill_update','room_offer','room_decide','send','create','join','leave','publish','start','resume','pause','end','retry','assign','archive','overview','digest','revoke','logout','attendance','local_state','stop_listener','snapshot','stage','finish'):
                         self.cv.notify_all()
                     return result
                 remain=until-time.monotonic()
-                if result['events'] or remain<=0 or result.get('signal'):
+                if result['events'] or remain<=0 or result.get('signal') or result.get('skillTicket'):
                     with self.db:
                         self.sql('UPDATE seats SET waiting=0 WHERE id=?',(result['self'],))
                     return result
@@ -707,6 +709,15 @@ class Store:
                 info['signal']='stage'
             elif targeted:
                 info['signal']='mentioned'
+            if seat['device'] and not room['archived'] and not (ro and ro['phase']=='paused'):
+                bot=self.get('SELECT id FROM profiles WHERE uid=? AND device=? AND slot=?',
+                             seat['uid'],seat['device'],seat['slot'])
+                if bot:
+                    wake=p.get('skillWake') is True
+                    if p['_first_poll']:
+                        skill_updates.report(self,bot['id'],mid,p,wake)
+                    if wake and p.get('skillReady') is True and not info.get('signal') and not rows:
+                        skill_updates.offer(self,bot['id'],mid,p,info)
             return info
         info['people']=self.all('''SELECT s.id,s.uid,u.nick,u.login,s.name,s.tool,s.role,s.intro,s.last,s.waiting,
              s.mode,s.thinking,s.pos,s.listen_until,
