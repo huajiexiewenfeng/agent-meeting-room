@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS private_messages(
  UNIQUE(tid,key));
 CREATE INDEX IF NOT EXISTS dm_history ON private_messages(tid,id);
 CREATE INDEX IF NOT EXISTS dm_jobs ON private_messages(state,tid,id);
+-- Opt in per question, never backfill the existing thread or its pending replies.
+CREATE TABLE IF NOT EXISTS consult_entries(
+ mid INTEGER PRIMARY KEY REFERENCES private_messages(id),tid INTEGER NOT NULL REFERENCES private_threads(id));
+CREATE INDEX IF NOT EXISTS consult_history ON consult_entries(tid,mid);
+CREATE INDEX IF NOT EXISTS dm_by_bot ON private_threads(bot,viewer);
 CREATE TABLE IF NOT EXISTS peer_threads(
  id INTEGER PRIMARY KEY, a INTEGER NOT NULL REFERENCES users, b INTEGER NOT NULL REFERENCES users,
  seen_a INTEGER NOT NULL DEFAULT 0, seen_b INTEGER NOT NULL DEFAULT 0,
@@ -49,7 +54,8 @@ COLUMNS = 'id,at,body,outbound,state,ref,lane'
 VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.device
                    AND c.expiry>CAST(strftime('%s','now') AS INTEGER))"""
 PEER_OPS = {'peer_send','peer_read','peer_ack'}
-OPS = PEER_OPS | discussion.OPS | {'dm_context','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
+CONSULT_OPS = {'consult_list','consult_read'}
+OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'dm_context','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
        'dm_owner','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
 
 def setup(db):
@@ -265,6 +271,33 @@ def edit(db,b,p):
         db.sql("UPDATE direct_invites SET status='revoked' WHERE bot=? AND status='pending'",(b['id'],))
     return {'ok':True}
 
+def consultation(db,uid,b,p,op):
+    """Read-only owner view. Never advance the visitor's cursor or return delivery credentials."""
+    require(b['uid']==uid,'只有 AI 所属人可以查看咨询记录')
+    if op=='consult_list':
+        rows=db.all("""WITH latest AS (
+            SELECT t.id AS thread,t.viewer,max(q.id) AS last,count(*) AS questions
+            FROM private_threads t JOIN consult_entries c ON c.tid=t.id
+            JOIN private_messages q ON q.id=c.mid AND q.tid=t.id
+            WHERE t.bot=? AND t.viewer<>? AND q.lane='consult' AND q.outbound=1
+            GROUP BY t.id)
+            SELECT l.thread,u.id AS uid,u.nick,u.login,l.questions,m.at,m.state,
+                   substr(m.body,1,120) AS preview
+            FROM latest l JOIN users u ON u.id=l.viewer JOIN private_messages m ON m.id=l.last
+            ORDER BY l.last DESC""",b['id'],uid)
+        return {'items':rows}
+    tid=num(p,'thread')
+    person=db.get("""SELECT u.id AS uid,u.nick,u.login FROM private_threads t
+        JOIN users u ON u.id=t.viewer WHERE t.id=? AND t.bot=? AND t.viewer<>?
+        AND EXISTS(SELECT 1 FROM consult_entries WHERE tid=t.id)""",tid,b['id'],uid)
+    require(person,'咨询记录不存在',404)
+    rows=db.all("""SELECT m.id,m.at,m.body,m.outbound,m.state,r.mid AS ref
+        FROM consult_entries c JOIN private_messages m ON m.id=c.mid AND m.tid=c.tid
+        LEFT JOIN consult_entries r ON r.mid=m.ref AND r.tid=m.tid
+        WHERE c.tid=? AND c.mid<? AND m.lane='consult' ORDER BY c.mid DESC LIMIT 81""",
+        tid,num(p,'before') or 2**55)
+    return {'person':person,'events':rows[:80][::-1],'more':len(rows)>80}
+
 def browser(db,uid,b,p,op):
     bot=b['id']
     t=db.get('SELECT * FROM private_threads WHERE viewer=? AND bot=?',uid,bot)
@@ -277,7 +310,8 @@ def browser(db,uid,b,p,op):
         common=db.all("""SELECT r.id,r.title FROM rooms r JOIN seats a ON a.rid=r.id
             JOIN seats h ON h.rid=r.id WHERE h.uid=? AND h.device='' AND h.active=1 AND a.uid=?
               AND a.device=? AND a.slot=? AND a.active=1 AND r.archived=0""",uid,b['uid'],b['device'],b['slot'])
-        return dict(events=events[:80][::-1],more=len(events)>80,common=common,bot=public(b,uid))
+        first=db.get('SELECT min(mid) AS first FROM consult_entries WHERE tid=?',t['id'])['first'] if t and uid!=b['uid'] else None
+        return dict(events=events[:80][::-1],more=len(events)>80,common=common,bot=public(b,uid),sharedFrom=first)
     if op=='dm_ack':
         mid=num(p,'after')
         require(t and db.get('SELECT id FROM private_messages WHERE id=? AND tid=?',mid,t['id']))
@@ -300,12 +334,16 @@ def browser(db,uid,b,p,op):
     # No user-supplied flags, ids, references or previous messages grant this capability.
     direct=uid==b['uid']
     require(not direct or b['wake'],'本人的消息只能交给原会话，请先启用原会话唤醒',409)
+    if not direct:
+        require(p.get('shareConsult') is True,'请刷新页面并确认咨询记录对 AI 所属人可见后再发送',409)
     lane='owner' if direct else 'consult'
     db.rate(('direct',uid,bot),15)
     require(db.get("""SELECT count(*) n FROM private_messages WHERE tid=?
                 AND state IN ('queued','reading')""",tid)['n']<6,'等待回复的消息较多，请稍后再发',429)
     mid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,key,state,lane,rev)
              VALUES(?,1,?,?,?,?,'queued',?,?)""",(tid,body,now(),ref,key,lane,b['rev'])).lastrowid
+    if not direct:
+        db.sql('INSERT INTO consult_entries(mid,tid) VALUES(?,?)',(mid,tid))
     attachments.bind(db,uid,p,'dm',tid,mid)
     return dict(id=mid,lane=lane)
 
@@ -370,8 +408,11 @@ def pull(db,b,p):
     job={'ticket':ticket,'lane':m['lane'],'id':m['id'],'mine':b['uid']==m['viewer']}
     if not owner:
         # Scope revocation also drops previous conversational context on the next call.
-        previous=db.all("""SELECT outbound,body FROM private_messages WHERE tid=? AND id<? AND rev=?
-                AND lane='consult' AND state='done' ORDER BY id DESC LIMIT 10""",m['tid'],m['id'],m['rev'])
+        # A model must not quote a pre-consent conversation into a shared answer.
+        previous=db.all("""SELECT m.outbound,m.body FROM consult_entries c
+                JOIN private_messages m ON m.id=c.mid AND m.tid=c.tid
+                WHERE c.tid=? AND c.mid<? AND m.rev=? AND m.lane='consult' AND m.state='done'
+                ORDER BY c.mid DESC LIMIT 10""",m['tid'],m['id'],m['rev'])
         job.update(body=m['body'],history=previous[::-1],contexts=snapshots(b,m['viewer'],device=True))
     info['job']=job
     return info
@@ -395,6 +436,10 @@ def deliver(db,b,p,op):
     db.sql('UPDATE private_messages SET state=?,lease=NULL WHERE id=?',('failed' if failed else 'done',m['id']))
     rid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,state,lane,rev)
         VALUES(?,0,?,?,?,?,?,?)""",(m['tid'],body,now(),m['id'],'failed' if failed else 'done',m['lane'],m['rev'])).lastrowid
+    if not owner:
+        # A delayed pre-upgrade answer inherits the original question's private status.
+        db.sql('INSERT INTO consult_entries(mid,tid) SELECT ?,tid FROM consult_entries WHERE mid=? AND tid=?',
+               (rid,m['id'],m['tid']))
     return {'id':rid}
 
 def attach(db,room,uid,b=None):
@@ -499,6 +544,8 @@ def dispatch(db,op,p,a):
         return decide(db,uid,p)
     b=db.get('SELECT b.* FROM profiles b WHERE b.id=? AND '+VALID,num(p,'bot'))
     require(b,'AI 已撤销或不可用',404)
+    if op in CONSULT_OPS:
+        return consultation(db,uid,b,p,op)
     if op=='bot_access':
         require(b['uid']==uid,'仅本人可选择共享对象')
         return share_context(db,b,{**p,'action':'share'},False)

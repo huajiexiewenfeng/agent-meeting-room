@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from rooms import Store,Problem,token,now
@@ -42,7 +43,7 @@ class Private(unittest.TestCase):
         return self.ask(self.owner,'bot_edit',bot=self.bot,**{**prefs,**args})
 
     def send(self,u,body='你好',**extra):
-        return self.ask(u,'dm_send',**{'key':token(),'body':body,'bot':self.bot,**extra})
+        return self.ask(u,'dm_send',**{'key':token(),'body':body,'bot':self.bot,'shareConsult':True,**extra})
 
     def pull(self,**kw):
         return self.ask(self.agent,'dm_pull',wake=True,**kw)
@@ -294,6 +295,89 @@ class Private(unittest.TestCase):
         got=self.pull()['job']
         self.assertTrue(got['mine'])
         self.assertEqual(['导出'],self.ask(self.agent,'dm_owner',ticket=got['ticket'])['sharedProjects'])
+
+    def test_consultation_requires_explicit_consent_and_excludes_legacy(self):
+        key=token()
+        for value in (None,False,1,'yes'):
+            fields={} if value is None else {'shareConsult':value}
+            with self.assertRaises(Problem) as denied:
+                self.ask(self.peer,'dm_send',bot=self.bot,key=key,body='先确认',**fields)
+            self.assertEqual(denied.exception.status,409)
+        self.assertFalse(self.ask(self.owner,'consult_list',bot=self.bot)['items'])
+        self.assertNotIn('job',self.pull())
+        # Simulate pre-upgrade history and a second question still in flight.
+        with self.s.db:
+            tid=self.s.sql('INSERT INTO private_threads(viewer,bot) VALUES(?,?)',(2,self.bot)).lastrowid
+            rev=self.s.get('SELECT rev FROM profiles WHERE id=?',self.bot)['rev']
+            for status in ('done','queued'):
+                old=self.s.sql("""INSERT INTO private_messages(tid,outbound,body,at,key,state,lane,rev)
+                    VALUES(?,1,'历史问题',?,?,?,'consult',?)""",(tid,now(),token(),status,rev)).lastrowid
+            self.s.sql('DROP TABLE consult_entries')
+        self.s.db.close()
+        self.s=Store(self.path)
+        pending=self.pull()['job']
+        self.assertFalse(self.ask(self.peer,'dm_read',bot=self.bot)['sharedFrom'])
+        self.assertFalse(self.ask(self.owner,'consult_list',bot=self.bot)['items'])
+        with self.assertRaises(Problem):self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)
+        sent=self.send(self.peer,'新问题',key=key,ref=old)
+        self.assertEqual(sent,self.send(self.peer,'新问题',key=key,ref=old))
+        self.result(pending)
+        job=self.pull()['job']
+        self.assertFalse(job['history'])
+        self.result(job)
+        visible=self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)['events']
+        self.assertEqual([m['body'] for m in visible],['新问题','答复'])
+        self.assertIsNone(visible[0]['ref'])
+        self.assertEqual(visible[1]['ref'],sent['id'])
+        own=self.ask(self.peer,'dm_read',bot=self.bot)
+        self.assertEqual(own['sharedFrom'],sent['id'])
+        self.assertEqual(len(own['events']),5)
+        self.assertEqual(1,self.ask(self.owner,'consult_list',bot=self.bot)['items'][0]['questions'])
+
+    def test_consultation_owner_only_and_independent_cursors(self):
+        self.send(self.peer,'问题一')
+        self.result(self.pull()['job'])
+        self.send(self.other,'另一位同事')
+        self.result(self.pull()['job'])
+        self.send(self.peer,'问题二')
+        self.result(self.pull()['job'])
+        self.send(self.owner,'只发给原会话')
+        self.result(self.pull()['job'],'owner')
+        items=self.ask(self.owner,'consult_list',bot=self.bot)['items']
+        self.assertEqual([(x['uid'],x['questions'],x['preview']) for x in items],[(2,2,'问题二'),(3,1,'另一位同事')])
+        tid=items[0]['thread']
+        for viewer in [self.peer,self.other,self.agent,self.sibling]:
+            for op in ['consult_list','consult_read']:
+                with self.assertRaises(Problem):
+                    self.ask(viewer,op,bot=self.bot,thread=tid,viewer=1,uid=1,owner=True)
+        second=next(b for b in self.ask(self.owner,'directory')['bots'] if b['id']!=self.bot)
+        with self.assertRaises(Problem):
+            self.ask(self.owner,'consult_read',bot=second['id'],thread=tid)
+        before=self.ask(self.peer,'directory')['recent']
+        page=self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)
+        self.assertEqual(before,self.ask(self.peer,'directory')['recent'])
+        self.assertEqual([m['body'] for m in page['events']],['问题一','答复','问题二','答复'])
+        self.assertFalse(any(set(m)&{'ticket','key','lease'} for m in page['events']))
+        self.assertEqual(page['person']['uid'],2)
+        self.assertEqual(len(self.ask(self.owner,'dm_read',bot=self.bot)['events']),2)
+        self.edit(allow_dm=False)
+        self.assertEqual(page,self.ask(self.owner,'consult_read',bot=self.bot,thread=tid))
+
+    def test_consultation_history_paging_and_unanswered_state(self):
+        with patch.object(self.s,'rate'):
+            for i in range(41):
+                self.send(self.peer,'第'+str(i)+'次')
+                self.result(self.pull()['job'])
+            last=self.send(self.peer,'等待回复')
+        tid=self.ask(self.owner,'consult_list',bot=self.bot)['items'][0]['thread']
+        first=self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)
+        self.assertTrue(first['more'])
+        self.assertEqual(first['events'][-1]['id'],last['id'])
+        self.assertEqual(first['events'][-1]['state'],'queued')
+        older=self.ask(self.owner,'consult_read',bot=self.bot,thread=tid,before=first['events'][0]['id'])
+        self.assertFalse(older['more'])
+        self.assertEqual(older['events'][0]['body'],'第0次')
+        self.assertEqual(len({m['id'] for m in older['events']+first['events']}),83)
 
     def test_legacy_consult_never_promoted(self):
         x=self.send(self.owner,'旧咨询')

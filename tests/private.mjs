@@ -78,7 +78,7 @@ try{
   cookie=''
   await api('register',{login:'private-peer',nick:'owner',password:randomUUID()})
   async function ask(body,expected){
-    let r=await api('dm_send',{bot,key:randomUUID(),body,lane:'owner',owner:true})
+    let r=await api('dm_send',{bot,key:randomUUID(),body,shareConsult:true,lane:'owner',owner:true})
     assert.equal(r.lane,'consult')
     await eventually(async()=>{const log=(await api('dm_read',{bot})).events
       return log.at(-1).ref===r.id&&log.at(-1).body.includes(expected)},18000)
