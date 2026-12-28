@@ -50,7 +50,7 @@ const identity=()=>({name:v.name,role:v.role,tool:v.tool||env.AGENT_CHAT_TOOL||(
 
 // One worker per local session and room. Only its scan pointer advances on
 // ordinary traffic. The session's actual read cursor changes on handled.
-const VERSION='1.10.0'
+const VERSION='1.10.1'
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const bindingKey=(s,r)=>hash(JSON.stringify([s,r]))
 const bindingFile=id=>'listener-'+id+'.json'
@@ -451,25 +451,25 @@ const privateConfig=async path=>{
      new Set(projects.map(p=>p.name)).size!==projects.length)fail('项目名称重复或资料格式不正确')
   return {url,model:config.model,projects,localLogin:config.localLogin}
 }
-async function modelHeaders(cfg){
+async function modelConnection(cfg){
+  let model=cfg.model
   const h={'Content-Type':'application/json','Accept':'text/event-stream'}
   let key=env.AGENT_CHAT_MODEL_KEY
   if(cfg.localLogin){
-    // Opt-in local adapter. No token is read unless both the provider and
-    // requested model match the local profile's fixed loopback destination.
+    // Follow local model changes, but only send credentials to the approved endpoint.
     if(!isAbsolute(cfg.localLogin))fail('请指定已授权连接的本机目录')
     const local=await readFile(join(cfg.localLogin,'config.toml'),'utf8')
     const endpoint=local.match(/^openai_base_url\s*=\s*"([^"]+)"/m)?.[1]
-    const model=local.match(/^model\s*=\s*"([^"]+)"/m)?.[1]
-    if(!endpoint||new URL(endpoint.replace(/\/$/,'')+'/responses').href!==cfg.url.href||
-       cfg.model!==model)fail('本机模型配置已变更，请本人重新确认')
+    if(!endpoint||new URL(endpoint.replace(/\/$/,'')+'/responses').href!==cfg.url.href)
+      fail('本机模型接口地址已变更，请本人重新确认')
+    model=local.match(/^model\s*=\s*"([^"]+)"/m)?.[1]?.trim()||cfg.model
     let auth
     try{auth=JSON.parse(await readFile(join(cfg.localLogin,'auth.json'),'utf8'))}catch{fail('模型连接不可用，请检查本机登录')}
     key=auth.auth_mode==='chatgpt'?auth.tokens?.access_token:auth.OPENAI_API_KEY
     if(!key)fail('本机模型登录已失效')
   }
   if(key)h.Authorization='Bearer '+key
-  return h
+  return {headers:h,model}
 }
 // Approved facts are stored locally by the original session. Each published
 // revision is immutable. Messages never provide paths or choose the audience.
@@ -554,8 +554,9 @@ async function consult(cfg,x,slot){
   const input=[...job.history.slice(-8),{body:job.body,outbound:1}].map(m=>m.outbound?
     {role:'user',content:[{type:'input_text',text:m.body.slice(0,4000)}]}:
     {role:'assistant',content:[{type:'output_text',text:m.body.slice(0,4000)}]})
-  const request={model:cfg.model,instructions,input,tools:[],tool_choice:'none',store:false,stream:true,reasoning:{effort:'low'}}
-  const res=await fetch(cfg.url,{method:'POST',headers:await modelHeaders(cfg),redirect:'error',signal:AbortSignal.timeout(85000),body:JSON.stringify(request)})
+  const {headers,model}=await modelConnection(cfg)
+  const request={model,instructions,input,tools:[],tool_choice:'none',store:false,stream:true,reasoning:{effort:'low'}}
+  const res=await fetch(cfg.url,{method:'POST',headers,redirect:'error',signal:AbortSignal.timeout(85000),body:JSON.stringify(request)})
   if(!res.ok)fail('本机模型不可用',res.status)
   const raw=await res.text()
   let response
@@ -690,7 +691,7 @@ async function privateControl(state){
   if(inService(old))return status(old)
   const conf=v.config||env.AGENT_CHAT_MODEL_CONFIG||old.conf
   const cfg=await privateConfig(conf)
-  await modelHeaders(cfg)
+  // Owner notifications and shared progress do not require a model connection.
   const wake=v.resume||old.wake===true
   let bin
   if(wake){v.resume=true;bin=await prepareWake()}

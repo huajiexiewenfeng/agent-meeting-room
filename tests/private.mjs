@@ -113,6 +113,28 @@ try{
   await ask('进度还有吗','咨询已回复')
   assert.ok(!JSON.stringify(requests.at(-1)).includes('增加了一项'))
   assert.equal((await notifications()).length,0)
+  // A local model switch must not interrupt owner delivery or change the trusted URL.
+  await cmd('dm-stop')
+  const base='http://127.0.0.1:'+llm.address().port+'/v1'
+  const profileFile=join(temp,'config.toml')
+  const writeProfile=(model,url=base)=>writeFile(profileFile,'openai_base_url = "'+url+'"\nmodel = "'+model+'"\n')
+  await writeProfile('model-after-switch')
+  const localConf=join(temp,'local.json')
+  await writeFile(localConf,JSON.stringify({...JSON.parse(await readFile(conf,'utf8')),localLogin:temp}))
+  // No local login yet. Only model-backed consultations should need it.
+  assert.equal((await cmd('dm-start','--config',localConf,'--resume')).connected,true)
+  await writeFile(join(temp,'auth.json'),JSON.stringify({OPENAI_API_KEY:'mock-only'}))
+  await ask('介绍一下项目 A','咨询已回复')
+  assert.equal(requests.at(-1).model,'model-after-switch')
+  await writeProfile('model-without-restart')
+  await ask('项目 A 有哪些资料？','咨询已回复')
+  assert.equal(requests.at(-1).model,'model-without-restart')
+  const count=requests.length
+  await writeProfile('model-without-restart',base+'/other')
+  await ask('请说明项目 A 的资料','暂时无法连接本机问答服务')
+  assert.equal(requests.length,count)
+  assert.equal((await notifications()).length,0)
+  // The owner round trip below must still work with the unavailable model.
   cookie=owner
   assert.equal((await api('dm_read',{bot})).events.length,0)
   const upload=await fetch(env.AGENT_CHAT_URL+'upload',{method:'POST',headers:{Origin:new URL(env.AGENT_CHAT_URL).origin,
