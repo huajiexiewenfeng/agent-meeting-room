@@ -24,11 +24,11 @@ class Discussion(unittest.TestCase):
     def upload(self,u=1,name='测试.txt',content=b'test'):
         with self.s.db:return attachments.upload(self.s,u,name,content)['id']
 
-    def get(self,who,code):
+    def get(self,who,code,ticket=''):
         ai=isinstance(who,tuple)
         with self.s.db:
             a=self.s.auth(who[0] if ai else who,ai)
-            return attachments.fetch(self.s,a,code,who[1] if ai else '')['payload']
+            return attachments.fetch(self.s,a,code,who[1] if ai else '',ticket)['payload']
 
     def say(self,body,**opts):
         return self.ask(self.owner,'peer_send',peer=2,key=token(),body=body,**opts)['id']
@@ -124,6 +124,40 @@ class Discussion(unittest.TestCase):
         self.assertEqual(b'<svg/>',self.get(self.agent,entry['id']))
         for actor in [self.sibling,self.peer,self.second]:
             with self.assertRaises(Problem):self.get(actor,entry['id'])
+
+    def test_guest_files_require_consent_version_and_current_lease(self):
+        f=self.upload(2,'clip.png',b'\x89PNG\r\n\x1a\nphoto')
+        opts=dict(bot=self.bot,key=token(),files=[f],shareConsult=True)
+        with self.assertRaises(Problem):self.ask(self.peer,'dm_send',**opts,shareFiles=True)
+        self.pull(heart=True,skillVersion='1.14.1')
+        with self.assertRaises(Problem):self.ask(self.peer,'dm_send',**opts)
+        result=self.ask(self.peer,'dm_send',**opts,shareFiles=True)
+        self.assertEqual(self.ask(self.peer,'dm_send',**opts,shareFiles=True),result)
+        self.assertEqual(result['lane'],'consult')
+        tid=self.ask(self.owner,'consult_list',bot=self.bot)['items'][0]['thread']
+        message=self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)['events'][0]
+        self.assertEqual(message['body'],'[附件]')
+        self.assertEqual(message['files'][0]['mime'],'image/png')
+        code=message['files'][0]['id']
+        for who in (self.owner,self.peer):self.assertTrue(self.get(who,code).endswith(b'photo'))
+        for who in (self.agent,self.second,self.other,self.sibling):
+            with self.assertRaises(Problem):self.get(who,code)
+        job=self.pull(consultFiles=True,skillVersion='1.14.1')['job']
+        self.assertEqual(job['files'],message['files'])
+        ticket=job['ticket']
+        self.assertTrue(self.get(self.agent,code,ticket).endswith(b'photo'))
+        for who in (self.second,self.sibling,self.other):
+            with self.assertRaises(Problem):self.get(who,code,ticket)
+        with self.assertRaises(Problem):self.get(self.agent,code,'0'*48)
+        self.ask(self.agent,'dm_result',ticket=ticket,lane='consult',body='已收到图片')
+        with self.assertRaises(Problem):self.get(self.agent,code,ticket)
+        self.ask(self.peer,'dm_send',bot=self.bot,key=token(),files=[self.upload(2)],
+                 shareConsult=True,shareFiles=True)
+        next_job=self.pull(consultFiles=True,skillVersion='1.14.1')['job']
+        with self.assertRaises(Problem):self.get(self.agent,code,next_job['ticket'])
+        self.edit(allow_dm=False)
+        with self.assertRaises(Problem):self.get(self.agent,next_job['files'][0]['id'],next_job['ticket'])
+        self.assertTrue(self.get(self.owner,code).endswith(b'photo'))
 
     def test_room_file_retry_and_missing_upload_rollback(self):
         rid=self.ask(self.owner,'create',title='房间')['room']

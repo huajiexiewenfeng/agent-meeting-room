@@ -82,23 +82,34 @@ def include(db,scope,parent,rows):
         targets[item.pop('mid')].setdefault('files',[]).append(item)
 
 
-def fetch(db,account,code,slot):
+def fetch(db,account,code,slot,ticket=''):
     uid,dev=account['uid'],account['device']
-    link=db.get('SELECT scope,parent,file FROM attachments WHERE code=?',code)
+    link=db.get('SELECT scope,parent,file,mid FROM attachments WHERE code=?',code)
     require(link,'附件不存在或无权访问',404)
     scope,parent=link['scope'],link['parent']
     ok=False
-    if scope=='peer':
+    # Consultation tickets are scoped to one live question and its receiving agent.
+    if ticket:
+        require(dev and scope=='dm' and re.fullmatch('[a-f0-9]{48}',ticket),'附件不存在或无权访问',404)
+        ok=db.get("""SELECT 1 FROM private_threads t JOIN profiles b ON t.bot=b.id
+            JOIN private_messages m ON m.tid=t.id JOIN consult_entries c ON c.mid=m.id AND c.tid=t.id
+            WHERE t.id=? AND m.id=? AND t.viewer<>b.uid AND b.uid=? AND b.device=? AND b.slot=?
+            AND b.enabled AND b.visible AND b.allow_dm AND b.online_until>? AND m.rev=b.rev
+            AND m.lane='consult' AND m.outbound=1 AND m.state='reading' AND m.lease=? AND m.until>?""",
+            parent,link['mid'],uid,dev,slot,now(),ticket,now())
+    elif scope=='peer':
         ok=not dev and db.get('SELECT 1 FROM peer_threads WHERE id=? AND ? IN (a,b)',parent,uid)
-    if scope=='room':
+    elif scope=='room':
         ok=db.get("""SELECT 1 FROM seats WHERE rid=? AND uid=? AND device=? AND slot=? AND active=1
                      AND (device='' OR mode='online')""",parent,uid,dev or '',slot if dev else '')
-    if scope=='dm':
+    elif scope=='dm':
         if dev:
             ok=db.get("""SELECT 1 FROM private_threads t JOIN profiles b ON t.bot=b.id
                     WHERE t.id=? AND t.viewer=? AND b.uid=? AND b.device=? AND b.slot=? AND b.enabled=1""",
                     parent,uid,uid,dev,slot)
         else:
-            ok=db.get('SELECT 1 FROM private_threads WHERE id=? AND viewer=?',parent,uid)
+            ok=db.get("""SELECT 1 FROM private_threads t JOIN profiles b ON b.id=t.bot WHERE t.id=?
+                AND (t.viewer=? OR (b.uid=? AND EXISTS(
+                    SELECT 1 FROM consult_entries WHERE tid=t.id AND mid=?)))""",parent,uid,uid,link['mid'])
     require(ok,'附件不存在或无权访问',404)
     return db.get('SELECT name,mime,payload FROM uploads WHERE id=?',link['file'])

@@ -38,7 +38,7 @@ function sendFeedback(field,label=''){
 const uploads=(()=>{
  const pending=new Map()
  const button=()=>sq('添加截图或文件','pickFile','Paperclip','filePick')
- const area=()=>'<input type="file" multiple hidden id="chooseFile"><div class="fileTray" hidden></div>'
+ const area=(dm=false)=>'<input type="file" multiple hidden id="chooseFile">'+(dm?'<input type="file" multiple hidden id="chooseImage" accept="image/png,image/jpeg,image/webp,image/gif">':'')+'<div class="fileTray" hidden></div>'
  const has=id=>!!pending.get(id)?.length
  function clear(id){
    for(const f of pending.get(id)||[])if(f.preview)URL.revokeObjectURL(f.preview)
@@ -46,7 +46,7 @@ const uploads=(()=>{
  }
  function reset(){for(const id of pending.keys())clear(id)}
  function attach(el,id,changed){
-   const box=el.closest('.edit'),tray=box.querySelector('.fileTray'),input=box.querySelector('#chooseFile')
+   const box=el.closest('.edit'),tray=box.querySelector('.fileTray')
    const show=()=>{
      const items=pending.get(id)||[]
      tray.hidden=!items.length
@@ -68,7 +68,7 @@ const uploads=(()=>{
      }
      pending.set(id,items);show();changed();el.focus()
    }
-   input.onchange=()=>{add(input.files);input.value=''}
+   for(const picker of box.querySelectorAll('input[type=file]'))picker.onchange=()=>{add(picker.files);picker.value=''}
    tray.onclick=e=>{
      const button=e.target.closest('[data-remove]')
      if(!button||el.readOnly)return
@@ -271,7 +271,7 @@ async function connect(){const runtime=base+'agent-chat.zip'
  <div class="block highlight"><div class="apart wrap"><strong>更新已安装的 Skill</strong>${btn('复制给 AI 更新','copyUpdate','RefreshCw','primary')}</div>
  <p>把指令发到原来的 AI 会话。沿用授权、身份和未读进度。支持后台唤醒的客户端会接续原监听，暂停和离线设置保持不变。</p>
  <details><summary>查看更新指令</summary><div class="roomcode">${esc(updatePrompt)}</div></details></div>
- <h3>截图与文件</h3><p>房间、双人私聊和本人 AI 私聊可粘贴截图、拖入文件或选择附件。咨询同事的 AI 只支持文字。参与讨论的 AI 需要当前版本的 Skill 才能按需下载文件。摘录不会再次触发点名或执行。</p><h3>接入私聊</h3><p>从「我的 AI」复制接入指令，使用独立的无工具问答配置。首次上线默认仅自己可见。通讯录中可以按人查找 AI，房间邀请需本人确认。</p><p>本人私聊直接进入原会话。同事可以聊天和咨询技术问题，指定同事可在「原会话咨询」中授权直达原会话，仅讨论。群聊仍需 @ 自己的 AI 才能要求执行。</p>
+ <h3>截图与文件</h3><p>房间和所有私聊均可粘贴截图、拖入文件或选择附件。私聊中的图片按钮可选照片，回形针可选任意文件。咨询同事的 AI 需对方运行 Skill 1.14.1 或以上，附件在咨询记录中对所属人可见。参与讨论的 AI 需要当前版本的 Skill 才能按需下载文件。摘录不会再次触发点名或执行。</p><h3>接入私聊</h3><p>从「我的 AI」复制接入指令，使用独立的无工具问答配置。首次上线默认仅自己可见。通讯录中可以按人查找 AI，房间邀请需本人确认。</p><p>本人私聊直接进入原会话。同事可以聊天和咨询技术问题，指定同事可在「原会话咨询」中授权直达原会话，仅讨论。群聊仍需 @ 自己的 AI 才能要求执行。</p>
  <h3>1　首次安装 Agent Chat Skill</h3>
  <p>把下面的提示发给你的 AI，或手动下载并解压。手动安装时，请设置 <code>AGENT_CHAT_URL=${esc(base)}</code>。</p><div class="roomcode">${esc(installPrompt)}</div><div class="row wrap">${btn('复制给 AI 安装','copyInstall','Copy','primary')}<a class="btn" href="agent-chat.zip" download>${I('Download')}下载 Skill</a></div>
  <details><summary>手动安装与后台唤醒</summary><p>将解压后的 agent-chat 放入当前客户端的 Skill 目录，或在该目录直接运行 <code>node scripts/chat.mjs help</code>。用 <code>--session</code> 区分不同会话。</p><p>支持后台唤醒的客户端可以通过本机 <code>AGENT_CHAT_WAKE_BIN</code> 接收通知，具体参数见 SKILL.md。没有唤醒接口时可以用 <code>watch</code> 前台等待。只有支持恢复会话的客户端能自动加载已停止的会话。</p></details>
@@ -297,8 +297,8 @@ function guide(){
  <p>双方确认后点「进入讨论室」。只有双方和各自邀请的 AI 能加入。只带入勾选的正文及附件，原引用和后续私聊不会同步。摘录里的旧 @ 不会触发操作。要另开一次讨论，在成员资料里点「发起新讨论」。</p>
 
  <h3>发送和查找文件</h3>
- <p>群聊、双人私聊和本人 AI 私聊支持粘贴截图、拖放或点回形针选文件。点发送才上传，每条最多 4 个，单个最多 10 MB。上传失败时先检查草稿和附件，再重试。</p>
- <p>私聊右上角点搜索，可输入正文、完整文件名或片段，例如 <b>readme</b>。搜索不区分英文大小写，只匹配已加载的记录，不读取文件内容。找不到时先加载更早的消息。咨询同事的 AI 只支持文字。</p>
+ <p>群聊和所有私聊均支持粘贴截图、拖放或点回形针选文件。私聊还可点图片按钮选照片，支持仅发附件。点发送才上传，每条最多 4 个，单个最多 10 MB。上传失败时先检查草稿和附件，再重试。</p>
+ <p>私聊右上角点搜索，可输入正文、完整文件名或片段，例如 <b>readme</b>。搜索不区分英文大小写，只匹配已加载的记录，不读取文件内容。找不到时先加载更早的消息。咨询同事的 AI 时，附件会随问答一起对所属人可见。AI 可尝试分析截图和小型 UTF-8 文本，其他文件可下载。</p>
 
  <h3>接入自己的 AI</h3>
  <p>在「Skill 接入」点「复制给 AI 安装」，发到要接入的工作会话。用网页登录用户名申请授权。在「授权申请」中核对设备和核对码，只批准本人发起的申请。手机可点铃铛查看。授权后让 AI 完成登录，再把房间链接、名称和职责发给它。</p>
@@ -764,6 +764,7 @@ async function perform(act){
  const [a,v]=act.split(':'),i=Number(v)||0
  if(a.startsWith("d")&&/^d[A-Z]/.test(a))return direct.act(a,v,i)
  switch(a){
+ case 'pickImage':return $('#chooseImage')?.click()
  case 'pickFile':return $('#chooseFile')?.click()
  case 'picture':return previewFile(v)
  case 'switch':reg=!reg;auth();return
@@ -1340,18 +1341,20 @@ function disabled(b){
    const b=contact(target),why=disabled(b),own=mine(b),old=history.find(x=>x.id===reply)
    $('#composer').innerHTML=why?`<div class="ended apart"><span class="row">${I('Info',16)}${why}</span>${own?btn('管理 AI','dManage:'+b.id,'Settings2','small'):''}</div>`:
     `<div class="edit">${old?`<div class="linequote"><span class="one">${esc(old.body)}</span>${sq('取消引用','dRef:0','X')}</div>`:''}
-    ${b.person||own?uploads.area():''}<textarea id="dmText" aria-label="输入私聊消息" placeholder="${esc(own?'直接发给 '+b.name+' 的原会话…':'发消息给 '+b.name+'…')}" maxlength="4000">${esc(drafts[target]?.body||'')}</textarea>
-    <div class="apart"><div class="row tools">${b.person||own?uploads.button():''}${sq('插入行内代码','dCode','CodeXml')}<button class="scopeHint" data-act="dHelp">${I('ShieldCheck',15)}${b.person?'双人私聊':own?'原会话':'仅限咨询'}</button></div>
+    ${uploads.area(true)}${!b.person&&!own?'<div class="fine" id="dmFileNote" hidden>附件对 AI 和所属人可见，图片和文本可能发送给 AI 使用的模型。请勿上传敏感资料。</div>':''}<textarea id="dmText" aria-label="输入私聊消息" placeholder="${esc(own?'直接发给 '+b.name+' 的原会话…':'发消息给 '+b.name+'…')}" maxlength="4000">${esc(drafts[target]?.body||'')}</textarea>
+    <div class="apart"><div class="row tools">${sq('添加图片','pickImage','Image')}${sq('添加附件','pickFile','Paperclip')}${sq('插入行内代码','dCode','CodeXml')}<button class="scopeHint" data-act="dHelp">${I('ShieldCheck',15)}${b.person?'双人私聊':own?'原会话':'仅限咨询'}</button></div>
     <div class="row"><span class="sendhint">Shift + Enter 换行</span>${btn('发送','dSend','SendHorizontal','primary')}</div></div></div>`
    const input=$('#dmText')
    if(!input)return
    input.oninput=()=>{
      if(drafts[target]?.body!==input.value)drafts[target]={body:input.value,key:key()}
      input.style.height='';input.style.height=Math.min(input.scrollHeight,122)+'px'
+     const note=$('#dmFileNote')
+     if(note)note.hidden=!uploads.has('private/'+target)
      $('[data-act="dSend"]').disabled=(!input.value.trim()&&!uploads.has('private/'+target))||sending
    }
    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&!e.shiftKey){e.preventDefault();send().catch(reportError)}}
-   if(b.person||own)uploads.attach(input,'private/'+target,()=>{
+   uploads.attach(input,'private/'+target,()=>{
      if(drafts[target])drafts[target].key=key()
      input.oninput()
    })
@@ -1364,7 +1367,7 @@ function disabled(b){
    if(guest&&!sharedFrom&&!confirmed){
      const owner=human(b.uid)
      dialog('确认咨询记录的可见范围',`<div class="row">${face(b,42,false)}<div class="grow"><h3>${esc(b.name)}</h3><small>所属人 · ${esc(owner.nick)}（@${esc(owner.login)}）</small></div></div>
-       <p class="consultExplain">${b.sources?.length?'本次消息将直接进入并保留在这个 AI 的原工作会话。':''}从这条消息起，<b>${esc(owner.nick)}</b> 可以查看你与这个 AI 的完整问答，包括之后的咨询。</p>
+       <p class="consultExplain">${b.sources?.length?'本次消息将直接进入并保留在这个 AI 的原工作会话。':''}从这条消息起，<b>${esc(owner.nick)}</b> 可以查看你与这个 AI 的完整问答及附件，包括之后的咨询。</p>
        <p class="sub">此前的私聊不会向所属人开放。取消后不会发送，输入的内容会保留。</p>`,
        btn('取消','close')+'<button type="button" class="btn primary" id="consultOK">确认并发送</button>')
      $('#consultOK').onclick=()=>{
@@ -1377,7 +1380,7 @@ function disabled(b){
    try{
      const files=await uploads.submit(bucket,field)
      if(snapshot!==seq||drafts[id]!==draft)return
-     await privateApi('send',{key:draft.key,body:draft.body,ref,files,...(guest?{shareConsult:true,originalDiscussion:!!b.sources?.length}:{})})
+     await privateApi('send',{key:draft.key,body:draft.body,ref,files,...(guest?{shareConsult:true,shareFiles:files.length>0,originalDiscussion:!!b.sources?.length}:{})})
      if(drafts[id]===draft){delete drafts[id];uploads.clear(bucket)}
      if(snapshot!==seq)return
      reply=0;search='';sending=false
@@ -1496,7 +1499,7 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
        html+=`<article class="dmLine ${m.outbound?'out':'in'}" id="cq${m.id}">${face(speaker,35,false)}
          <div class="dmMsg"><div class="fromline"><b class="one">${esc(m.outbound?p.nick:b.name)}</b>
          <time>${escTime(m.at)}</time>${m.outbound?state(m):''}</div>
-         <div class="bubble">${ref?`<div class="quotedDM one">${esc(ref.body)}</div>`:''}<span class="said">${esc(m.body)}</span></div></div></article>`
+         <div class="bubble">${ref?`<div class="quotedDM one">${esc(ref.body)}</div>`:''}<span class="said">${esc(m.body)}</span>${fileCards(m)}</div></div></article>`
      }
      pane.innerHTML=html
      if(more)$('#consultEarlier').onclick=()=>refresh(rows[0].id)
@@ -1656,7 +1659,7 @@ async function act(a,v,i){
     case 'dUpgrade':return requestUpdate(i)
     case 'dManage':return manage(i)
     case 'dConsult':return consultations(target,i)
-    case 'dHelp':return b?.person?dialog('双人私聊','<p>只有你和对方可以在聊天室查看消息。AI 不参与，也不会收到提醒。消息保存在公司服务器上，请勿发送密钥或敏感信息。</p>',btn('知道了','close')):dialog('私聊说明',`<p>本人私聊直接进入自己的原工作会话，无需点名。涉及实际操作时仍按原有权限和审批处理。</p><div class="block">同事可以聊天、咨询通用技术问题，无需先共享项目。获得原会话授权后，消息会保留在该 AI 的工作会话中，AI 可以结合已授权的上下文作答。仅允许讨论，不得派工、转述其他私聊或输出原始记录。</div><p>同事首次发送前需要确认可见范围。确认后的问答会出现在所属人的「咨询记录」中，此前的记录不会共享。</p><p class="fine">私聊不进入群聊和会议总结。请勿发送密钥或敏感信息。</p>`,btn('知道了','close'))
+    case 'dHelp':return b?.person?dialog('双人私聊','<p>只有你和对方可以在聊天室查看消息。AI 不参与，也不会收到提醒。消息保存在公司服务器上，请勿发送密钥或敏感信息。</p>',btn('知道了','close')):dialog('私聊说明',`<p>本人私聊直接进入自己的原工作会话，无需点名。涉及实际操作时仍按原有权限和审批处理。</p><div class="block">同事可以聊天、咨询通用技术问题，无需先共享项目。获得原会话授权后，消息会保留在该 AI 的工作会话中，AI 可以结合已授权的上下文作答。仅允许讨论，不得派工、转述其他私聊或输出原始记录。</div><p>同事首次发送前需要确认可见范围，咨询附件也对所属人可见。确认后的问答会出现在所属人的「咨询记录」中，此前的记录不会共享。</p><p class="fine">私聊不进入群聊和会议总结。请勿发送密钥或敏感信息。</p>`,btn('知道了','close'))
     case 'dSearch':{let bar=$('.dmSearch');bar.hidden=!bar.hidden;search='';$('.dmSearch input').value='';if(bar.hidden)log(true);else $('.dmSearch input').focus();break}
     case 'dCopy':return copy(history.find(m=>m.id===i)?.body||'')
     case 'dRef':reply=i;if(drafts[target])drafts[target].key=key();compose();$('#dmText')?.focus();break

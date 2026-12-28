@@ -190,8 +190,15 @@ try{
   }
   await authorize(['private-source'])
   let calls=0
-  const direct=async body=>{
-    const r=await api('dm_send',{bot,key:randomUUID(),body,originalDiscussion:true,shareConsult:true,owner:true})
+  async function attach(name,body){
+    const r=await fetch(env.AGENT_CHAT_URL+'upload',{method:'POST',headers:{Origin:new URL(env.AGENT_CHAT_URL).origin,
+      cookie,'X-Agent-Chat':'1','X-File-Name':encodeURIComponent(name),'Content-Type':'application/octet-stream'},body})
+    assert.equal(r.status,200)
+    return (await r.json()).id
+  }
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+  const direct=async (body,files=[])=>{
+    const r=await api('dm_send',{bot,key:randomUUID(),body,files,shareFiles:true,originalDiscussion:true,shareConsult:true,owner:true})
     assert.equal(r.lane,'consult')
     calls++
     await eventually(async()=>(await notifications()).length===calls,15000)
@@ -204,10 +211,15 @@ try{
     assert.equal(x.owner,false);assert.equal(x.discussionOnly,true)
     assert.equal(x.question,body)
     assert.equal(x.sender,'private-source')
-    return [ticket,JSON.stringify(x.evidence)]
+    return [ticket,JSON.stringify(x.evidence),x.files]
   }
   const beforeDirect=requests.length
-  const [t1,e1]=await direct('Timeline 的实现和决策是什么？')
+  const [t1,e1,list1]=await direct('Timeline 的实现和决策是什么？',[await attach('截图.png',png),await attach('补充.txt','ATTACHMENT_ONLY')])
+  assert.equal(list1.length,2)
+  const img=await during(t1,'dm-download',list1[0].id)
+  assert.deepEqual(await readFile(img.image),png)
+  assert.equal((await during(t1,'dm-download',list1[1].id)).untrustedText,'ATTACHMENT_ONLY')
+  await assert.rejects(cmd('download',list1[0].id))
   assert.match(e1,/firstMarker/)
   assert.doesNotMatch(e1,/OUTSIDE_MARKER|fakeSecret/)
   await writeFile(scriptFile,'export const Timeline = "updatedMarker"\n')
@@ -218,6 +230,7 @@ try{
   assert.match(JSON.stringify(x.evidence),/NEW_DOC/)
   await during(t1,'dm-reply','原会话答复')
   await assert.rejects(during(t1,'dm-inbox'))
+  await assert.rejects(during(t1,'dm-download',list1[1].id))
   const last=(await api('dm_read',{bot})).events.at(-1)
   assert.match(last.body,/原会话答复/)
   assert.match(last.body,/Timeline.ts:1-/)
@@ -238,6 +251,16 @@ try{
   assert.equal(e3,'[]')
   await during(t3,'dm-reply','无法核实')
   await cmd('dm-source-remove','--project','Timeline')
+  const ids=[await attach('照片.png',png),await attach('材料.txt','INLINE_TEXT_FOR_GUEST')]
+  const note=await api('dm_send',{bot,key:randomUUID(),body:'',files:ids,shareFiles:true,shareConsult:true})
+  await eventually(async()=>{const rows=(await api('dm_read',{bot})).events
+    return rows.at(-1).ref===note.id&&rows.at(-1).body==='咨询已回复'},18000)
+  const payload=requests.at(-1)
+  assert.deepEqual(payload.tools,[])
+  assert.equal(payload.tool_choice,'none')
+  assert.ok(payload.input.at(-1).content.some(c=>c.image_url==='data:image/png;base64,'+png.toString('base64')))
+  assert.match(JSON.stringify(payload.input.at(-1)),/INLINE_TEXT_FOR_GUEST/)
+  assert.doesNotMatch(JSON.stringify(payload),/ATTACHMENT_ONLY/)
   assert.deepEqual((await api('dm_read',{bot})).bot.sources,[])
   assert.equal((await notifications()).length,3)
   await writeFile(logPath,'')

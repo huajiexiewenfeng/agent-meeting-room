@@ -18,7 +18,7 @@ import attachments
 import skill_updates
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.14.0'
+VERSION='1.14.1'
 
 def skill_zip():
     bundle=io.BytesIO()
@@ -82,7 +82,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             db=self.server.store
             with db.cv,db.db:
                 account=db.auth(auth[7:] if auth else self.browser_cookie(),bool(auth))
-                f=attachments.fetch(db,account,path.split('/')[-1],self.headers.get('X-Agent-Slot',''))
+                f=attachments.fetch(db,account,path.split('/')[-1],self.headers.get('X-Agent-Slot',''),
+                                    self.headers.get('X-Consult-Ticket',''))
             view=self.path==path+'?preview' and f['mime'].startswith('image/')
             name=quote(f['name'],safe='')
             head=('inline' if view else 'attachment')+"; filename*=UTF-8''"+name

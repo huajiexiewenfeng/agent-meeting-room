@@ -338,6 +338,7 @@ def consultation(db,uid,b,p,op):
         LEFT JOIN consult_entries r ON r.mid=m.ref AND r.tid=m.tid
         WHERE c.tid=? AND c.mid<? AND m.lane='consult' ORDER BY c.mid DESC LIMIT 81""",
         tid,num(p,'before') or 2**55)
+    attachments.include(db,'dm',tid,rows[:80])
     return {'person':person,'events':rows[:80][::-1],'more':len(rows)>80,'unread':unread}
 
 def browser(db,uid,b,p,op,*,internal_update=False):
@@ -360,7 +361,7 @@ def browser(db,uid,b,p,op,*,internal_update=False):
         db.sql('UPDATE private_threads SET seen=max(seen,?) WHERE id=?',(mid,t['id']))
         return {}
     require(op=='dm_send' and accessible(b,uid),'当前未开放私聊')
-    body,key,ref=attachments.message(p,4000,uid==b['uid']),text(p,'key',96),num(p,'ref') or None
+    body,key,ref=attachments.message(p,4000),text(p,'key',96),num(p,'ref') or None
     require(internal_update or not key.startswith('skill-'),'此消息标识仅用于本人确认的更新',400)
     if not t:
         tid=db.sql('INSERT INTO private_threads(viewer,bot) VALUES(?,?)',(uid,bot)).lastrowid
@@ -378,6 +379,11 @@ def browser(db,uid,b,p,op,*,internal_update=False):
     direct=uid==b['uid']
     require(not direct or b['wake'],'本人的消息只能交给原会话，请先启用原会话唤醒',409)
     if not direct:
+        if p.get('files'):
+            require(p.get('shareFiles') is True,'请确认附件对 AI 和所属人可见',409)
+            client=db.get('SELECT version FROM skill_clients WHERE bot=? AND seat=0',bot)
+            require(client and (skill_updates.version(client['version']) or ())>=(1,14,1),
+                    '请联系 AI 所属人更新私聊 Skill 至 1.14.1 后再发送附件',409)
         original=bool(snapshots(b,uid,source=True))
         require((p.get('originalDiscussion') is True)==original,'咨询方式已变更，请刷新并确认后再发送',409)
         require(not original or b['wake'],'原会话暂未连接，请稍后再发',409)
@@ -470,6 +476,10 @@ def pull(db,b,p):
                 ORDER BY c.mid DESC LIMIT 10""",m['tid'],m['id'],m['rev'])
         job.update(body=m['body'],history=previous[::-1],contexts=snapshots(b,m['viewer'],device=True),
                    sources=sources)
+        attachments.include(db,'dm',m['tid'],[job])
+        if job.get('files') and p.get('consultFiles') is not True:
+            db.sql("UPDATE private_messages SET state='failed',lease=NULL WHERE id=?",(m['id'],))
+            return info
     info['job']=job
     return info
 
@@ -485,8 +495,10 @@ def deliver(db,b,p,op):
         require(not owner and b['uid']!=m['viewer'] and m['lane']=='consult' and sources
                 and b['wake'] and online(b) and m['rev']==b['rev'],'原会话讨论未获授权或已撤销',409)
         sender=db.get('SELECT login FROM users WHERE id=?',m['viewer'])
-        return dict(owner=False,discussionOnly=True,id=m['id'],sender=sender['login'],name=b['name'],
+        message=dict(owner=False,discussionOnly=True,id=m['id'],sender=sender['login'],name=b['name'],
                     body=m['body'],sources=sources)
+        attachments.include(db,'dm',m['tid'],[message])
+        return message
     if op=='dm_owner':
         require(owner and b['wake'] and online(b),'只有本人私聊可送到原会话')
         active=[x['project'] for x in snapshots(b,b['uid']) if x['to']]
