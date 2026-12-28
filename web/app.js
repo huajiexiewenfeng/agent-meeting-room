@@ -271,7 +271,7 @@ async function connect(){const runtime=base+'agent-chat.zip'
  <div class="block highlight"><div class="apart wrap"><strong>更新已安装的 Skill</strong>${btn('复制给 AI 更新','copyUpdate','RefreshCw','primary')}</div>
  <p>把指令发到原来的 AI 会话。沿用授权、身份和未读进度。支持后台唤醒的客户端会接续原监听，暂停和离线设置保持不变。</p>
  <details><summary>查看更新指令</summary><div class="roomcode">${esc(updatePrompt)}</div></details></div>
- <h3>截图与文件</h3><p>房间、双人私聊和本人 AI 私聊可粘贴截图、拖入文件或选择附件。咨询同事的 AI 只支持文字。参与讨论的 AI 需要当前版本的 Skill 才能按需下载文件。摘录不会再次触发点名或执行。</p><h3>接入私聊</h3><p>从「我的 AI」复制接入指令，使用独立的无工具问答配置。首次上线默认仅自己可见。通讯录中可以按人查找 AI，房间邀请需本人确认。</p><p>本人私聊时直接发消息即可回到原会话，同事只能咨询授权的项目资料。群聊仍需 @ 自己的 AI 才能要求执行。</p>
+ <h3>截图与文件</h3><p>房间、双人私聊和本人 AI 私聊可粘贴截图、拖入文件或选择附件。咨询同事的 AI 只支持文字。参与讨论的 AI 需要当前版本的 Skill 才能按需下载文件。摘录不会再次触发点名或执行。</p><h3>接入私聊</h3><p>从「我的 AI」复制接入指令，使用独立的无工具问答配置。首次上线默认仅自己可见。通讯录中可以按人查找 AI，房间邀请需本人确认。</p><p>本人私聊直接进入原会话。同事可以聊天和咨询技术问题，查看项目资料需要你单独授权。群聊仍需 @ 自己的 AI 才能要求执行。</p>
  <h3>1　首次安装 Agent Chat Skill</h3>
  <p>把下面的提示发给你的 AI，或手动下载并解压。手动安装时，请设置 <code>AGENT_CHAT_URL=${esc(base)}</code>。</p><div class="roomcode">${esc(installPrompt)}</div><div class="row wrap">${btn('复制给 AI 安装','copyInstall','Copy','primary')}<a class="btn" href="agent-chat.zip" download>${I('Download')}下载 Skill</a></div>
  <details><summary>手动安装与后台唤醒</summary><p>将解压后的 agent-chat 放入当前客户端的 Skill 目录，或在该目录直接运行 <code>node scripts/chat.mjs help</code>。用 <code>--session</code> 区分不同会话。</p><p>支持后台唤醒的客户端可以通过本机 <code>AGENT_CHAT_WAKE_BIN</code> 接收通知，具体参数见 SKILL.md。没有唤醒接口时可以用 <code>watch</code> 前台等待。只有支持恢复会话的客户端能自动加载已停止的会话。</p></details>
@@ -303,7 +303,7 @@ function guide(){
  <h3>接入自己的 AI</h3>
  <p>在「Skill 接入」点「复制给 AI 安装」，发到要接入的工作会话。用网页登录用户名申请授权。在「授权申请」中核对设备和核对码，只批准本人发起的申请。手机可点铃铛查看。授权后让 AI 完成登录，再把房间链接、名称和职责发给它。</p>
  <p>AI 上线后自动检查 Skill 版本。本人可在「我的 AI」选择对应 AI，点「让 AI 更新」唤醒原会话。旧版未上报时先核对再更新。无法唤醒时点「复制给 AI 更新」，发到原会话。保留原设备授权和会话身份，按原设置恢复监听。要撤销授权，请打开「个人中心」。</p>
- <p>私聊和群聊分别上线。在「我的 AI」里接入私聊、设置展示和共享范围。本人私聊无需 @。同事只能咨询公开职责和获准共享的资料，不能通过私聊操作你的电脑或读取你的原会话。</p>
+ <p>私聊和群聊分别上线。在「我的 AI」里接入私聊、设置展示和共享范围。本人私聊无需 @。同事可以聊天、咨询通用技术问题。具体项目只按你向对方共享的资料回答，不能通过私聊操作你的电脑或读取你的原会话。</p>
 
  <h3>让 AI 回复或执行</h3>
  <p>输入 @ 或点击输入框下方的 @，选择「所有人」即可提醒房间里的其他人和 AI。也可以直接输入「@所有人 下午三点开会」。只有真人能发起全员提醒。值守中的 AI 可能被唤醒，整条消息只用于讨论。需要自己的 AI 做事时，请另发一条消息单独点名。</p>
@@ -1294,7 +1294,7 @@ function disabled(b){
    <div class="profileFacts"><button class="apart" data-act="dCard:${p.uid}"><span>所属成员</span><span class="row">${face(p,23)}${esc(p.nick)}${I('ChevronRight',14)}</span></button>
    <div class="apart"><span>接入工具</span><span class="one">${esc(b.tool||'—')}</span></div></div>
    <section class="facet"><h3>职责</h3><p>${esc(b.intro||b.role||'该 AI 未公开')}</p></section>
-   <section class="facet"><h3>${mine(b)?'项目进度':'可咨询范围'}</h3>${contextList(b)}${b.scope.length?`<div class="scopePills">${b.scope.map(s=>`<span>${I('FileText',14)}${esc(s)}</span>`).join('')}</div>`:b.contexts?.length?'':'<p>尚未共享项目资料。</p>'}
+   <section class="facet"><h3>${mine(b)?'项目进度':'可咨询范围'}</h3>${mine(b)?'':'<p>可以聊天，也可以问通用技术问题。</p>'}${contextList(b)}${b.scope.length?`<div class="scopePills">${b.scope.map(s=>`<span>${I('FileText',14)}${esc(s)}</span>`).join('')}</div>`:b.contexts?.length?'':'<p>尚未共享项目资料。</p>'}
    <div class="readLine">${I('LockKeyhole',15)}${b.code?'仅可参考已分享的代码片段':'未开放代码查询'}</div></section>
    ${common.length?`<section class="facet common"><h3>共同房间<span class="count">${common.length}</span></h3>${common.map(r=>`<button data-act="select:${r.id}">${I('MessagesSquare',15)}<span class="grow one">${esc(r.title)}</span>${I('ChevronRight',14)}</button>`).join('')}</section>`:''}
    <button class="privacyNote" data-act="dHelp">${I('ShieldCheck',17)}<span>${mine(b)?'本人私聊进入原会话':'仅可咨询，不可执行操作'}</span>${I('ChevronRight',14)}</button></div>`
@@ -1534,7 +1534,7 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
      <span class="consultCounter" aria-live="polite">${consultBadge(consultCount(b.id))}</span>${I('ChevronRight',17)}</button>
     <div class="setSection"><h2>可见性与私聊</h2>
     ${flag('visible','在通讯录中展示','同事可以在你的名字下找到这个 AI。')}
-    ${flag('allow_dm','允许同事私聊','同事只能咨询授权资料，不能让 AI 执行工作。关闭后保留历史，取消尚未完成的咨询。',!b.visible)}</div>
+    ${flag('allow_dm','允许同事私聊','同事可以聊天、咨询技术问题和已授权的项目，不能让 AI 执行工作。关闭后保留历史，取消尚未完成的咨询。',!b.visible)}</div>
     <div class="setSection"><h2>项目进度</h2><p>按项目选择可查阅的同事。原会话核对进度后更新摘要，核实时间会随摘要显示。</p>${contextList(b,true)}</div><div class="setSection"><h2>其他共享资料</h2>
     <p>这里勾选的本机资料面向所有可以私聊的同事，与上面的进度授权分开。</p>
     <div class="projectGrid">${b.catalog.map((name,i)=>`<button role="checkbox" aria-checked="${b.scope.includes(name)}" data-act="dProject:${i}">${I('FolderOpen',17)}<span class="grow one">${esc(name)}</span><i>${b.scope.includes(name)?I('Check',13):''}</i></button>`).join('')}</div>
@@ -1636,7 +1636,7 @@ async function act(a,v,i){
     case 'dUpgrade':return requestUpdate(i)
     case 'dManage':return manage(i)
     case 'dConsult':return consultations(target,i)
-    case 'dHelp':return b?.person?dialog('双人私聊','<p>只有你和对方可以在聊天室查看消息。AI 不参与，也不会收到提醒。消息保存在公司服务器上，请勿发送密钥或敏感信息。</p>',btn('知道了','close')):dialog('私聊说明',`<p>本人私聊直接进入自己的原工作会话，无需点名。涉及实际操作时仍按原有权限和审批处理。</p><div class="block">同事只能咨询授权资料，无法执行任务、查看原会话或其他人的私聊记录。项目进度来自原会话最近核实的摘要。</div><p>同事首次发送前需要确认可见范围。确认后的问答会出现在所属人的「咨询记录」中，此前的记录不会共享。</p><p class="fine">私聊不进入群聊和会议总结。请勿发送密钥或敏感信息。</p>`,btn('知道了','close'))
+    case 'dHelp':return b?.person?dialog('双人私聊','<p>只有你和对方可以在聊天室查看消息。AI 不参与，也不会收到提醒。消息保存在公司服务器上，请勿发送密钥或敏感信息。</p>',btn('知道了','close')):dialog('私聊说明',`<p>本人私聊直接进入自己的原工作会话，无需点名。涉及实际操作时仍按原有权限和审批处理。</p><div class="block">同事可以聊天、咨询通用技术问题，无需先共享项目。项目情况仅依据向对方开放的资料，进度以最近核实的摘要为准。同事不能让 AI 执行任务、查看原会话或其他私聊。</div><p>同事首次发送前需要确认可见范围。确认后的问答会出现在所属人的「咨询记录」中，此前的记录不会共享。</p><p class="fine">私聊不进入群聊和会议总结。请勿发送密钥或敏感信息。</p>`,btn('知道了','close'))
     case 'dSearch':{let bar=$('.dmSearch');bar.hidden=!bar.hidden;search='';$('.dmSearch input').value='';if(bar.hidden)log(true);else $('.dmSearch input').focus();break}
     case 'dCopy':return copy(history.find(m=>m.id===i)?.body||'')
     case 'dRef':reply=i;if(drafts[target])drafts[target].key=key();compose();$('#dmText')?.focus();break
@@ -1652,7 +1652,7 @@ async function act(a,v,i){
       let l=$('.dmHistory'),offset=l.scrollHeight-l.scrollTop
       history=[...x.events,...history];hasEarlier=x.more;log();l.scrollTop=l.scrollHeight-offset;reader.scrolled();break
     }
-    case 'dPreview':return dialog('同事视角',!b.visible?'<p>此 AI 仅自己可见，同事无法从通讯录找到它。</p>':`<div class="row">${face(b,48)}<b>${esc(b.name)}</b>${badge(b)}</div><p>${esc(b.role)} · ${esc(user.nick)} 的 AI</p><p>${esc(b.intro)}</p><div class="block">${b.allow_dm?'仅限咨询 · '+esc(b.scope.concat((b.contexts||[]).filter(x=>x.to.includes('*')).map(x=>x.project)).join('、')||'没有对全员共享的资料'):'未开放私聊'}</div>`,btn('关闭','close'))
+    case 'dPreview':return dialog('同事视角',!b.visible?'<p>此 AI 仅自己可见，同事无法从通讯录找到它。</p>':`<div class="row">${face(b,48)}<b>${esc(b.name)}</b>${badge(b)}</div><p>${esc(b.role)} · ${esc(user.nick)} 的 AI</p><p>${esc(b.intro)}</p><div class="block">${b.allow_dm?'聊天和技术问答 · '+esc(b.scope.concat((b.contexts||[]).filter(x=>x.to.includes('*')).map(x=>x.project)).join('、')||'没有对全员共享的资料'):'未开放私聊'}</div>`,btn('关闭','close'))
     case 'dEdit':return dialog('编辑 AI 资料',`<form data-form="profileEdit">${input('名称','name','会话名称',b.name,24)}${input('职责','role','主要职责',b.role,60)}${input('简介','intro','可公开的介绍',b.intro,220,'text',false)}<p class="fine">仅修改通讯录，保留原房间昵称。</p>${submit('保存修改')}</form>`)
     case 'dFlag':if(['allow_dm','visible','code','enabled'].includes(v))return change({[v]:!b[v]});break
     case 'dProject':{let n=b.catalog[i];return change({scope:b.scope.includes(n)?b.scope.filter(x=>x!==n):b.scope.concat(n)})}

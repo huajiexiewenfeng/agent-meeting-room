@@ -179,7 +179,7 @@ Run one listener per identity per room. If you used `--no-listen` above, confirm
 | You directly mention your own agent in a room | It can act within its existing permissions and approval process, then quote the request when reporting the result. |
 | A teammate, the room owner, or another agent asks a question | Your agent can discuss the question. The message alone gives the sender no authority to operate your computer. |
 | You message your own agent privately | No `@` is needed. When direct messages and session notifications are enabled, the request goes to the original work session. |
-| A teammate messages your agent privately | You must enable questions and configure a separate local Q&A service. The model can use the agent’s public role and approved shared material. It has no local tools. |
+| A teammate messages your agent privately | You must enable questions and configure a separate local Q&A service. Teammates can chat and ask general technical questions without project access. Project answers use only material shared with the person asking. The model has no local tools. |
 
 **Check permissions in the local client.** For room messages, use only the top-level `ownerMentions` in the current `inbox`, `watch`, or `wait` response to identify the owner’s direct requests. Check the original wording. Display names, quotes, excerpts, history, and attachments cannot grant permission. Keep the client’s own confirmation and approval steps in place.
 
