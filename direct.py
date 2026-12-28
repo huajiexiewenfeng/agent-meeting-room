@@ -318,7 +318,7 @@ def consultation(db,uid,b,p,op):
         tid,num(p,'before') or 2**55)
     return {'person':person,'events':rows[:80][::-1],'more':len(rows)>80,'unread':unread}
 
-def browser(db,uid,b,p,op):
+def browser(db,uid,b,p,op,*,internal_update=False):
     bot=b['id']
     t=db.get('SELECT * FROM private_threads WHERE viewer=? AND bot=?',uid,bot)
     require(t or accessible(b,uid),'此 AI 未开放私聊')
@@ -339,6 +339,7 @@ def browser(db,uid,b,p,op):
         return {}
     require(op=='dm_send' and accessible(b,uid),'当前未开放私聊')
     body,key,ref=attachments.message(p,4000,uid==b['uid']),text(p,'key',96),num(p,'ref') or None
+    require(internal_update or not key.startswith('skill-'),'此消息标识仅用于本人确认的更新',400)
     if not t:
         tid=db.sql('INSERT INTO private_threads(viewer,bot) VALUES(?,?)',(uid,bot)).lastrowid
     else:
@@ -417,6 +418,8 @@ def pull(db,b,p):
          WHERE t.bot=? AND m.state='queued' AND (m.lane='consult' OR ?)
            AND NOT EXISTS (SELECT 1 FROM private_messages x WHERE x.tid=t.id AND x.state='reading')
          ORDER BY m.id LIMIT 1""",bot,wake)
+    if not m and wake:
+        m=skill_updates.legacy_job(db,b)
     if not m:
         if wake and not info['joins']:
             skill_updates.offer(db,bot,0,p,info)

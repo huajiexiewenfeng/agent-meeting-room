@@ -541,6 +541,33 @@ class Private(unittest.TestCase):
         self.assertFalse(self.ask(self.owner,'consult_list',bot=self.bot)['items'])
         self.assertNotIn('job',self.pull())
 
+    def test_legacy_skill_reaches_busy_owner_without_replaying_or_reordering_work(self):
+        import skill_updates
+        self.s.skill_release={'version':'1.13.0','sha256':'e'*64}
+        self.send(self.owner,'original')
+        original=self.pull()['job']
+        self.send(self.owner,'ordinary')
+        self.assertNotIn('job',self.pull())
+        prompt=skill_updates.legacy_prompt(self.s.skill_release)
+        for who in (self.owner,self.peer):
+            with self.assertRaises(Problem):
+                self.send(who,prompt,key='skill-'+'1'*32)
+        self.ask(self.owner,'skill_update',bot=self.bot,package='e'*64)
+        self.assertNotIn('job',self.pull(heart=True))
+        self.assertNotIn('job',self.ask(self.agent,'dm_pull',wake=False))
+        self.s.skill_release['sha256']='a'*64
+        self.assertNotIn('job',self.pull())
+        self.s.skill_release['sha256']='e'*64
+        update=self.pull()['job']
+        self.assertEqual(self.ask(self.agent,'dm_owner',ticket=update['ticket'])['body'],prompt)
+        self.assertNotIn('job',self.pull())
+        self.assertEqual(self.ask(self.agent,'dm_owner',ticket=original['ticket'])['body'],'original')
+        self.result(update,'owner')
+        self.assertNotIn('job',self.pull())
+        self.result(original,'owner')
+        ordinary=self.pull()['job']
+        self.assertEqual(self.ask(self.agent,'dm_owner',ticket=ordinary['ticket'])['body'],'ordinary')
+
     def test_update_can_wake_only_a_live_resume_capable_room(self):
         self.s.skill_release={'version':'1.13.0','sha256':'d'*64}
         self.ask(self.agent,'dm_disconnect')

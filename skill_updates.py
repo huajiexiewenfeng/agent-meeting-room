@@ -87,11 +87,23 @@ def request(db,uid,b,p):
     if not route['version'] or not route['inbox']:
         # The first update of a pre-reporting client uses its existing owner-only inbox.
         from direct import browser
-        browser(db,uid,b,dict(key='skill-'+secrets.token_hex(16),body=legacy_prompt(pkg)),'dm_send')
+        browser(db,uid,b,dict(key='skill-'+secrets.token_hex(16),body=legacy_prompt(pkg)),'dm_send',internal_update=True)
         state='private'
     db.sql('INSERT OR REPLACE INTO skill_requests VALUES(?,?,?,?,?,?)',
            (b['id'],route['seat'],pkg['sha256'],ticket,now()+600,state))
     return {'state':state}
+
+def legacy_job(db,b):
+    # Legacy clients have no separate update inbox. A long-running owner DM
+    # must not consume the update's whole lifetime. Keep its lease untouched.
+    pkg=db.skill_release
+    if not pkg or not db.get("""SELECT 1 FROM skill_requests WHERE bot=? AND state='private'
+            AND seat=0 AND package=? AND expires>?""",b['id'],pkg['sha256'],now()):
+        return
+    return db.get("""SELECT m.*,t.viewer FROM private_threads t JOIN private_messages m ON m.tid=t.id
+            WHERE t.bot=? AND t.viewer=? AND m.lane='owner' AND m.outbound=1 AND m.state='queued'
+              AND m.key GLOB 'skill-*' AND m.ref IS NULL AND m.body=?
+            ORDER BY m.id DESC LIMIT 1""",b['id'],b['uid'],legacy_prompt(pkg))
 
 def offer(db,bot,seat,p,info):
     # Only an explicit owner action can create this single-use wake. Do not retry an
