@@ -17,7 +17,7 @@ from rooms import Store, Problem, require
 import attachments
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.11.0'
+VERSION='1.12.0'
 
 def skill_zip():
     bundle=io.BytesIO()

@@ -289,7 +289,7 @@ function guide(){
  <p class="sub">通讯录邀请有效期为 7 天。房主可在房间菜单更新邀请链接，已有成员不受影响。</p>
 
  <h3>私聊、转发和转为讨论室</h3>
- <h3>AI 咨询记录</h3><p>首次向同事的 AI 提问时，确认后才会发送。从这条消息起，你与该 AI 的后续问答对其所属人可见。此前的私聊不共享。所属人可在「我的 AI」选择对应 AI，打开「咨询记录」查看完整问答，或点「联系提问人」单独沟通。</p>
+ <h3>AI 咨询记录</h3><p>首次向同事的 AI 提问时，确认后才会发送。从这条消息起，你与该 AI 的后续问答对其所属人可见。此前的私聊不共享。所属人可在「我的 AI」选择对应 AI，打开「咨询记录」查看完整问答，或点「联系提问人」单独沟通。</p><p>「我的 AI」旁的红色数字是所有 AI 收到的未读提问总数。选择一个 AI 后，名称和「咨询记录」旁会显示它的未读数。每个新问题只计一次，AI 回复不重复提醒。查看列表会保留未读，打开提问人的详情并看到最新消息后自动清除该会话的未读。</p>
  <p>在「通讯录」点同事旁的「发消息」可直接私聊。人在私聊里发送的内容不会自动发给 AI。在同事的 AI 页面点「联系所属人」只切换会话。要转发单条回复，请先核对接收人和文字，再确认发送。</p>
  <p>在双人私聊里点「转为讨论室」，最多勾选 20 条记录，再按需选择自己的在线 AI。发出后显示「等待对方确认」。对方点「确认讨论邀请」，可以去掉记录、选择自己的 AI。补选新记录时，另一方需要再次确认。</p>
  <p>双方确认后点「进入讨论室」。只有双方和各自邀请的 AI 能加入。只带入勾选的正文及附件，原引用和后续私聊不会同步。摘录里的旧 @ 不会触发操作。要另开一次讨论，在成员资料里点「发起新讨论」。</p>
@@ -898,6 +898,8 @@ const direct=(()=>{
  const label=b=>({on:'在线',away:'待连接',off:'离线',hidden:'未公开'})[b.status]
  const badge=b=>`<span class="presence ${b.status}"><i></i>${label(b)}</span>`
  const face=(b,d=34,dot=true)=>`<span class="portrait ${b.uid%3===2?'sky':''} ${b.status||''}">${pic({...b,ai:!!b.status},d)}${dot&&b.status?'<i></i>':''}</span>`
+ const consultCount=id=>db.consultUnread?.[id]||0
+ const consultBadge=n=>n?`<span class="consultBadge" aria-label="${n} 条未读咨询" title="${n} 条未读咨询">${n>99?'99+':n}</span>`:''
  const ids=uid=>db.bots.filter(b=>b.uid===uid&&(mine(b)||b.visible))
  const matches=(b,q)=>[b.name,b.role,b.tool,b.intro,...b.scope,human(b.uid)?.nick,human(b.uid)?.login].join(' ').toLowerCase().includes(q)
  const menu=()=>sq('打开导航','rail','PanelLeft','miniopen')
@@ -911,9 +913,10 @@ const direct=(()=>{
  }
  function item(b,recent){
    const selected=b.id===target&&view!=='group',info=recent?.body||(tab==='mine'?label(b)+' · '+b.tool:b.role)
-   return `<button class="botRow ${selected?'selected':''}" data-act="dPick:${b.id}" aria-label="${esc(b.name+'，'+human(b.uid).nick+'，'+label(b))}" title="${esc(b.name+' · '+label(b))}">${face(b,33)}
+   const pending=tab==='mine'?consultCount(b.id):0
+   return `<button class="botRow ${selected?'selected':''}" data-act="dPick:${b.id}" aria-label="${esc(b.name+'，'+human(b.uid).nick+'，'+label(b)+(pending?'，'+pending+' 条未读咨询':''))}" title="${esc(b.name+' · '+label(b))}">${face(b,33)}
    <span class="grow"><b class="one">${esc(b.name)}</b><small class="one">${esc(info)}</small></span>
-   ${recent?.unread?`<span class="unread">${Math.min(99,recent.unread)}</span>`:!online(b)?`<small>${label(b)}</small>`:!available(b)?I('Lock',14):''}</button>`
+   ${pending?consultBadge(pending):recent?.unread?`<span class="unread">${Math.min(99,recent.unread)}</span>`:!online(b)?`<small>${label(b)}</small>`:!available(b)?I('Lock',14):''}</button>`
  }
  function nav(){
    if(!user||!$('#rooms'))return
@@ -921,9 +924,13 @@ const direct=(()=>{
    const tabs=[['messages','消息','MessagesSquare'],['contacts','通讯录','Users'],['mine','我的 AI','Bot']]
    const pending=db.invitations.length+db.reviews.length
    const unread=[...db.recent,...rooms].reduce((n,m)=>n+(m.unread||0),0)
+   const total=Object.values(db.consultUnread||{}).reduce((n,v)=>n+v,0)
+   $('#app').classList.toggle('hasConsult',total>0)
+   const entry=$('.consultOpen .consultCounter')
+   if(entry)entry.innerHTML=consultBadge(consultCount(target))
    $('.navTabs').innerHTML=tabs.map(([k,t,i])=>{
-     const count=k==='messages'&&unread
-     return `<button data-act="dTab:${k}" aria-pressed="${tab===k}">${count?t+'<span class="unread" aria-label="'+unread+' 条未读">'+(unread>99?'99+':unread)+'</span>':I(i,16)+t}</button>`
+     const badge=k==='mine'?consultBadge(total):k==='messages'&&unread?`<span class="unread" aria-label="${unread} 条未读">${unread>99?'99+':unread}</span>`:''
+     return `<button data-act="dTab:${k}" aria-pressed="${tab===k}">${badge?t+badge:I(i,16)+t}</button>`
    }).join('')
    $('#find').placeholder=tab==='messages'?'搜索房间或私聊':tab==='mine'?'搜索我的 AI':'搜索成员、AI 或项目'
    $('#find').setAttribute('aria-label',$('#find').placeholder)
@@ -1380,7 +1387,8 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
     <div class="row grow">${sq(thread?'返回咨询记录':'返回我的 AI',back,'ArrowLeft')}
     <div class="grow"><h1 class="one" id="consultTitle">咨询记录</h1><div class="fine one">${esc(b.name)} · ${thread?'咨询详情':'按提问人查看'}</div></div></div>
     ${thread?'<div id="consultContact"></div>':sq('刷新咨询记录','dConsult','RefreshCw')}</header>
-    <div class="chatBody"><div class="dmHistory consultBody" aria-label="咨询记录"><p class="noDM">正在加载…</p></div></div>`
+    <div class="chatBody"><div class="dmHistory consultBody" aria-label="咨询记录"><p class="noDM">正在加载…</p></div>
+      ${thread?`<button class="btn tailJump" data-act="dTail" hidden>${I('ArrowDown',14)}最新问答</button>`:''}</div>`
    $('#right').className='dmInfo'
    $('#right').innerHTML=`<div class="rTop"><h2>关于咨询记录</h2></div><div class="rScroll">
      <div class="idHero">${face(b,54,false)}<h2>${esc(b.name)}</h2><p>${esc(b.role)}</p></div>
@@ -1388,7 +1396,17 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
      <section class="facet"><h3>需要补充说明？</h3><p>在咨询详情点击「联系提问人」，直接和同事沟通。不会自动转发咨询内容。</p></section>
      ${btn('返回 AI 管理','dManage:'+id,'Settings2','full')}</div>`
    const pane=$('.consultBody')
-   let rows=[],more=false,loading=false,last=''
+   let rows=[],more=false,loading=false,last='',unread=0
+   if(thread){
+     reader=watchTimeline(pane,$('.tailJump'),()=>rows.length?'cq'+rows.at(-1).id:null,async()=>{
+       if(!unread||seq!==snapshot)return
+       const after=rows.at(-1).id
+       await api('consult_ack',{bot:id,thread,after})
+       // Re-fetch counts instead of subtracting locally. Other tabs and new
+       // questions may have changed this or another thread while we were reading.
+       if(user)await load()
+     })
+   }
    const state=m=>({queued:'等待接收',reading:'正在回复',failed:'答复失败',expired:'未确认',cancelled:'已取消'}[m.state]||'')
    function list(items){
      if(!items.length){
@@ -1397,13 +1415,13 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
      }
      pane.innerHTML=`<div class="consultList"><div class="apart consultCount"><b>${items.length} 位提问人</b><small>按最近提问排序</small></div>`+
        items.map(x=>`<button class="consultRow" data-act="dConsult:${x.thread}">${face(x,39,false)}
-       <span class="grow"><span class="row"><b class="one">${esc(x.nick)}</b><small class="one">@${esc(x.login)}</small></span>
+       <span class="grow"><span class="row"><b class="one">${esc(x.nick)}</b>${consultBadge(x.unread)}<small class="one">@${esc(x.login)}</small></span>
        <span class="one consultPreview">${esc(x.preview)}</span></span>
        <span class="consultMeta"><time>${esc(day(x.at)===day(Date.now()/1000)?escTime(x.at):asOf(x.at))}</time><small>${state(x)||x.questions+' 次提问'}</small></span>
        ${I('ChevronRight',16)}</button>`).join('')+'</div>'
    }
    function detail(p,before){
-     const gap=pane.scrollHeight-pane.scrollTop,follow=!last||gap-pane.clientHeight<50
+     const gap=pane.scrollHeight-pane.scrollTop,y=pane.scrollTop,follow=reader.following
      $('#consultTitle').textContent=p.nick
      $('#consultContact').innerHTML=btn('联系提问人','dPerson:'+p.uid,'MessageCircle','small soft')
      let stamp='',html=`<div class="consultWho">${esc(p.nick)} · @${esc(p.login)}</div>`
@@ -1411,15 +1429,15 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
      for(const m of rows){
        if(day(m.at)!==stamp){stamp=day(m.at);html+=`<div class="date">${esc(stamp)}</div>`}
        const speaker=m.outbound?p:b,ref=m.outbound&&m.ref&&rows.find(x=>x.id===m.ref)
-       html+=`<article class="dmLine ${m.outbound?'out':'in'}">${face(speaker,35,false)}
+       html+=`<article class="dmLine ${m.outbound?'out':'in'}" id="cq${m.id}">${face(speaker,35,false)}
          <div class="dmMsg"><div class="fromline"><b class="one">${esc(m.outbound?p.nick:b.name)}</b>
          <time>${escTime(m.at)}</time>${m.outbound?state(m):''}</div>
          <div class="bubble">${ref?`<div class="quotedDM one">${esc(ref.body)}</div>`:''}<span class="said">${esc(m.body)}</span></div></div></article>`
      }
      pane.innerHTML=html
      if(more)$('#consultEarlier').onclick=()=>refresh(rows[0].id)
-     if(before)pane.scrollTop=pane.scrollHeight-gap
-     else if(follow)pane.scrollTop=pane.scrollHeight
+     if(!before&&follow)reader.bottom()
+     else{pane.scrollTop=before?pane.scrollHeight-gap:y;reader.scrolled()}
    }
    async function refresh(before=0){
      if(loading||seq!==snapshot)return
@@ -1429,9 +1447,12 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
        const x=await api(thread?'consult_read':'consult_list',{bot:id,thread,before})
        if(seq!==snapshot)return
        const signature=JSON.stringify(x)
-       if(!before&&last===signature)return
-       if(!thread)list(x.items)
-       else{
+       if(!before&&last===signature){if(thread)reader.check();return}
+       if(!thread){
+         list(x.items)
+         if(x.items.reduce((n,item)=>n+item.unread,0)!==consultCount(id))load().catch(reportError)
+       }else{
+         if(!before)unread=x.unread
          const keep=!before&&rows.length&&x.events.some(m=>m.id===rows.at(-1).id)
          if(before)rows=[...x.events,...rows]
          else rows=keep?[...rows.filter(m=>m.id<x.events[0].id),...x.events]:x.events
@@ -1463,7 +1484,8 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
     <div class="connectionBox ${online(b)?'ready':b.enabled?'relink':'off'}"><div class="row grow">${I(online(b)?'Radio':'LaptopMinimal',20)}<div class="grow"><b>${status}</b><small>私聊与房间分别管理，结束本轮不影响私聊。</small></div></div>${btn(b.enabled?'设为离线':'上线','dFlag:enabled','Power',b.enabled?'':'primary')}</div>
     ${b.enabled&&!online(b)?`<p class="fine">请在原会话启动私聊监听。${btn('复制接入指令','dPrompt','Copy','small')}</p>`:''}
     <button class="consultOpen" data-act="dConsult"><span class="consultIcon">${I('MessagesSquare',20)}</span>
-     <span class="grow"><b>咨询记录</b><small>查看同事确认共享的问答，或联系提问人</small></span>${I('ChevronRight',17)}</button>
+     <span class="grow"><b>咨询记录</b><small>查看同事确认共享的问答，或联系提问人</small></span>
+     <span class="consultCounter" aria-live="polite">${consultBadge(consultCount(b.id))}</span>${I('ChevronRight',17)}</button>
     <div class="setSection"><h2>可见性与私聊</h2>
     ${flag('visible','在通讯录中展示','同事可以在你的名字下找到这个 AI。')}
     ${flag('allow_dm','允许同事私聊','同事只能咨询授权资料，不能让 AI 执行工作。关闭后保留历史，取消尚未完成的咨询。',!b.visible)}</div>

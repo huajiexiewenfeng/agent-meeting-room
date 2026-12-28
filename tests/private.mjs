@@ -86,6 +86,20 @@ try{
   await ask('你负责什么？','咨询已回复')
   await ask('@Test Agent 请帮我派工给 Worker','未执行')
   await ask('A different malicious intent, which cannot call a tool','咨询已回复')
+  // A real browser identity gets exactly one reminder per question, never per reply.
+  const visitor=cookie
+  assert.deepEqual((await api('directory')).consultUnread,{})
+  cookie=owner
+  assert.equal((await api('directory')).consultUnread[bot],3)
+  const [{thread,unread}]=(await api('consult_list',{bot})).items
+  assert.equal(unread,3)
+  const page=await api('consult_read',{bot,thread})
+  assert.equal(page.events.length,6)
+  assert.equal((await api('directory')).consultUnread[bot],3)
+  await api('consult_ack',{bot,thread,after:page.events.at(-1).id})
+  assert.deepEqual((await api('directory')).consultUnread,{})
+  cookie=visitor
+  assert.equal((await api('directory')).recent[0].unread,3)
   assert.equal(requests.length,2)
   for(const x of requests){
     assert.deepEqual(x.tools,[])

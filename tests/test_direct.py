@@ -379,6 +379,80 @@ class Private(unittest.TestCase):
         self.assertEqual(older['events'][0]['body'],'第0次')
         self.assertEqual(len({m['id'] for m in older['events']+first['events']}),83)
 
+    def test_consult_unread_is_owner_only_and_counts_questions_once(self):
+        def counts(user):
+            return self.ask(user,'directory')['consultUnread']
+        self.assertEqual(counts(self.owner),{})
+        key=token()
+        msg=self.send(self.peer,key=key)
+        self.assertEqual(msg,self.send(self.peer,key=key))
+        self.assertEqual(counts(self.owner),{str(self.bot):1})
+        self.result(self.pull()['job'])
+        self.assertEqual(counts(self.owner),{str(self.bot):1})
+        self.send(self.owner,'本人消息')
+        self.result(self.pull()['job'],'owner')
+        self.assertEqual(counts(self.owner),{str(self.bot):1})
+        self.assertEqual(counts(self.peer),{})
+        self.assertEqual(counts(self.other),{})
+        self.send(self.other,'另一位同事')
+        self.send(self.peer,'第二条')
+        rows=self.ask(self.owner,'consult_list',bot=self.bot)['items']
+        self.assertEqual([(r['uid'],r['unread']) for r in rows],[(2,2),(3,1)])
+        tid=rows[0]['thread']
+        page=self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)
+        self.assertTrue(page['unread'])
+        self.assertEqual(counts(self.owner),{str(self.bot):3})
+        latest=page['events'][-1]['id']
+        second=next(b for b in self.ask(self.owner,'directory')['bots'] if b['id']!=self.bot)
+        for user in [self.peer,self.other,self.agent,self.sibling]:
+            with self.assertRaises(Problem):
+                self.ask(user,'consult_ack',bot=self.bot,thread=tid,after=latest)
+        for bot,t,mid in [(second['id'],tid,latest),(self.bot,rows[1]['thread'],latest),(self.bot,tid,latest+10)]:
+            with self.assertRaises(Problem):
+                self.ask(self.owner,'consult_ack',bot=bot,thread=t,after=mid)
+        self.assertEqual(counts(self.owner),{str(self.bot):3})
+        peer_before=self.ask(self.peer,'directory')['recent']
+        # A later question can arrive between rendering the detail and acknowledgement.
+        newer=self.send(self.peer,'第三条')
+        for mid in [latest,latest,msg['id']]:
+            self.ask(self.owner,'consult_ack',bot=self.bot,thread=tid,after=mid)
+            self.assertEqual(counts(self.owner),{str(self.bot):2})
+        self.ask(self.owner,'consult_ack',bot=self.bot,thread=tid,after=newer['id'])
+        self.assertFalse(self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)['unread'])
+        self.assertEqual(counts(self.owner),{str(self.bot):1})
+        self.assertEqual(self.ask(self.peer,'directory')['recent'][0]['unread'],peer_before[0]['unread'])
+
+    def test_consult_unread_migration_and_restart(self):
+        self.send(self.peer,'已存在的咨询')
+        self.result(self.pull()['job'])
+        # Recreate the pre-badge schema, with real question/reply entries.
+        self.s.db.executescript("""
+            ALTER TABLE consult_entries RENAME TO saved_entries;
+            CREATE TABLE consult_entries(mid INTEGER PRIMARY KEY REFERENCES private_messages(id),
+                tid INTEGER NOT NULL REFERENCES private_threads(id));
+            INSERT INTO consult_entries SELECT mid,tid FROM saved_entries;
+            DROP TABLE saved_entries;
+        """)
+        def restart():
+            self.s.db.close()
+            self.s=Store(self.path)
+            self.pull(heart=True)
+        def item():
+            return self.ask(self.owner,'consult_list',bot=self.bot)['items'][0]
+        restart()
+        self.assertEqual((item()['questions'],item()['unread']),(1,0))
+        self.send(self.peer,'新问题')
+        self.result(self.pull()['job'])
+        restart()
+        self.assertEqual(item()['unread'],1)
+        tid=item()['thread']
+        tail=self.ask(self.owner,'consult_read',bot=self.bot,thread=tid)['events'][-1]
+        self.assertFalse(tail['outbound'])
+        self.ask(self.owner,'consult_ack',bot=self.bot,thread=tid,after=tail['id'])
+        restart()
+        self.assertEqual((item()['questions'],item()['unread']),(2,0))
+        self.assertEqual(self.ask(self.owner,'directory')['consultUnread'],{})
+
     def test_legacy_consult_never_promoted(self):
         x=self.send(self.owner,'旧咨询')
         with self.s.db:self.s.sql("UPDATE private_messages SET lane='consult' WHERE id=?",(x['id'],))

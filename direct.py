@@ -54,12 +54,16 @@ COLUMNS = 'id,at,body,outbound,state,ref,lane'
 VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.device
                    AND c.expiry>CAST(strftime('%s','now') AS INTEGER))"""
 PEER_OPS = {'peer_send','peer_read','peer_ack'}
-CONSULT_OPS = {'consult_list','consult_read'}
+CONSULT_OPS = {'consult_list','consult_read','consult_ack'}
 OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'dm_context','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
        'dm_owner','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
 
 def setup(db):
     db.db.executescript(DDL+attachments.DDL+discussion.DDL)
+    # Existing history and AI replies are quiet. Only new shared questions opt in.
+    if 'owner_unread' not in {r['name'] for r in db.sql('PRAGMA table_info(consult_entries)')}:
+        db.sql("ALTER TABLE consult_entries ADD COLUMN owner_unread INTEGER NOT NULL DEFAULT 0")
+    db.sql("CREATE INDEX IF NOT EXISTS consult_pending ON consult_entries(tid,mid) WHERE owner_unread=1")
     if 'contexts' not in {row['name'] for row in db.sql('PRAGMA table_info(profiles)')}:
         db.sql("ALTER TABLE profiles ADD COLUMN contexts TEXT NOT NULL DEFAULT '[]'")
     # Import only the identity, not a room's visibility, participation or context.
@@ -114,12 +118,17 @@ def directory(db,uid):
     bots=db.all("""SELECT b.* FROM profiles b WHERE (b.visible OR b.uid=? OR
             EXISTS(SELECT 1 FROM private_threads t WHERE t.bot=b.id AND t.viewer=?)) AND """+VALID,uid,uid)
     profiles=[public(b,uid) for b in bots]
+    # Keep these separate from the owner's own private messages and the public bot cards.
+    pending=db.all("""SELECT t.bot,count(*) AS n FROM consult_entries c
+        JOIN private_threads t ON t.id=c.tid JOIN profiles b ON b.id=t.bot
+        WHERE c.owner_unread=1 AND t.viewer<>? AND b.uid=? AND """+VALID+"""
+        GROUP BY t.bot""",uid,uid)
     invitations=db.all("""SELECT i.id,i.rid,i.created,r.title,u.nick,u.login,i.bot,b.name
         FROM direct_invites i JOIN rooms r ON r.id=i.rid JOIN users u ON u.id=r.owner
         LEFT JOIN profiles b ON b.id=i.bot WHERE i.recipient=? AND i.status='pending'
         AND i.created>? AND r.archived=0 ORDER BY i.id DESC""",uid,now()-604800)
     return dict(people=people,bots=profiles,recent=items,peers=peer_recent(db,uid),invitations=invitations,
-                reviews=discussion.incoming(db,uid))
+                reviews=discussion.incoming(db,uid),consultUnread={str(r['bot']):r['n'] for r in pending})
 
 def peer_recent(db,uid):
     return db.all("""WITH mine AS (
@@ -272,16 +281,16 @@ def edit(db,b,p):
     return {'ok':True}
 
 def consultation(db,uid,b,p,op):
-    """Read-only owner view. Never advance the visitor's cursor or return delivery credentials."""
+    """Only the owner may read or acknowledge shared entries. The visitor has a separate cursor."""
     require(b['uid']==uid,'只有 AI 所属人可以查看咨询记录')
     if op=='consult_list':
         rows=db.all("""WITH latest AS (
-            SELECT t.id AS thread,t.viewer,max(q.id) AS last,count(*) AS questions
+            SELECT t.id AS thread,t.viewer,max(q.id) AS last,count(*) AS questions,sum(c.owner_unread) AS unread
             FROM private_threads t JOIN consult_entries c ON c.tid=t.id
             JOIN private_messages q ON q.id=c.mid AND q.tid=t.id
             WHERE t.bot=? AND t.viewer<>? AND q.lane='consult' AND q.outbound=1
             GROUP BY t.id)
-            SELECT l.thread,u.id AS uid,u.nick,u.login,l.questions,m.at,m.state,
+            SELECT l.thread,u.id AS uid,u.nick,u.login,l.questions,l.unread,m.at,m.state,
                    substr(m.body,1,120) AS preview
             FROM latest l JOIN users u ON u.id=l.viewer JOIN private_messages m ON m.id=l.last
             ORDER BY l.last DESC""",b['id'],uid)
@@ -291,12 +300,19 @@ def consultation(db,uid,b,p,op):
         JOIN users u ON u.id=t.viewer WHERE t.id=? AND t.bot=? AND t.viewer<>?
         AND EXISTS(SELECT 1 FROM consult_entries WHERE tid=t.id)""",tid,b['id'],uid)
     require(person,'咨询记录不存在',404)
+    if op=='consult_ack':
+        after=num(p,'after')
+        # Bind the cursor to a visible entry. Never acknowledge a later, unseen question.
+        require(db.get('SELECT mid FROM consult_entries WHERE tid=? AND mid=?',tid,after),'无效的咨询记录',400)
+        db.sql('UPDATE consult_entries SET owner_unread=0 WHERE tid=? AND mid<=? AND owner_unread=1',(tid,after))
+        return {}
+    unread=db.get('SELECT count(*) AS n FROM consult_entries WHERE tid=? AND owner_unread=1',tid)['n']
     rows=db.all("""SELECT m.id,m.at,m.body,m.outbound,m.state,r.mid AS ref
         FROM consult_entries c JOIN private_messages m ON m.id=c.mid AND m.tid=c.tid
         LEFT JOIN consult_entries r ON r.mid=m.ref AND r.tid=m.tid
         WHERE c.tid=? AND c.mid<? AND m.lane='consult' ORDER BY c.mid DESC LIMIT 81""",
         tid,num(p,'before') or 2**55)
-    return {'person':person,'events':rows[:80][::-1],'more':len(rows)>80}
+    return {'person':person,'events':rows[:80][::-1],'more':len(rows)>80,'unread':unread}
 
 def browser(db,uid,b,p,op):
     bot=b['id']
@@ -343,7 +359,7 @@ def browser(db,uid,b,p,op):
     mid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,key,state,lane,rev)
              VALUES(?,1,?,?,?,?,'queued',?,?)""",(tid,body,now(),ref,key,lane,b['rev'])).lastrowid
     if not direct:
-        db.sql('INSERT INTO consult_entries(mid,tid) VALUES(?,?)',(mid,tid))
+        db.sql('INSERT INTO consult_entries(mid,tid,owner_unread) VALUES(?,?,1)',(mid,tid))
     attachments.bind(db,uid,p,'dm',tid,mid)
     return dict(id=mid,lane=lane)
 
