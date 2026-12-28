@@ -246,6 +246,70 @@ class Private(unittest.TestCase):
         obj=self.ask(self.owner,'directory')['bots'][0]
         return self.ask(self.owner,'bot_access',bot=self.bot,rev=obj['rev'],project=n,to=to)
 
+    def test_source_acl_separate_from_progress_with_revocation_and_replacement(self):
+        marker='b'*32
+        def publish(m):
+            return self.ask(self.agent,'dm_source',action='publish',project='Video',at=now(),marker=m,count=1)
+        def grant(who,rev,to):
+            return self.ask(who,'source_access',project='Video',bot=self.bot,rev=rev,to=to)
+        def view(who):
+            return self.ask(who,'dm_read',bot=self.bot)['bot']['sources']
+        rev=publish(marker)['rev']
+        self.assertEqual(view(self.peer),[])
+        for actor in [self.agent,self.peer,self.other]:
+            with self.assertRaises(Problem):grant(actor,rev,['visitor'])
+        with self.assertRaises(Problem):grant(self.owner,rev,['*'])
+        with self.assertRaises(Problem):self.ask(self.agent,'dm_source',action='share',project='Video',rev=rev,to=['visitor'])
+        rev=grant(self.owner,rev,['visitor'])['rev']
+        self.assertEqual(view(self.other),[])
+        self.assertNotIn('marker',view(self.peer)[0])
+        self.assertNotIn('to',view(self.peer)[0])
+        self.send(self.other,body='Video',sources=[dict(marker=marker)])
+        outsider=self.pull()['job']
+        self.assertEqual(outsider['sources'],[])
+        self.result(outsider)
+        self.send(self.peer,originalDiscussion=True)
+        task=self.pull(discussionReady=True)['job']
+        self.assertEqual(task['sources'][0]['marker'],marker)
+        self.assertEqual(task['contexts'],[])
+        rev=grant(self.owner,rev,[])['rev']
+        with self.assertRaises(Problem):self.ask(self.agent,'dm_discussion',ticket=task['ticket'])
+        with self.assertRaises(Problem):self.result(task)
+        self.assertEqual(view(self.peer),[])
+        self.send(self.peer)
+        after=self.pull()['job']
+        self.assertEqual(after['sources'],[])
+        self.assertEqual(after['history'],[])
+        self.result(after)
+        grant(self.owner,rev,['visitor'])
+        publish('c'*32)
+        self.assertEqual(view(self.peer),[])
+        with self.assertRaises(Problem):self.ask(self.agent,'dm_source',action='remove',project='Video',marker=marker)
+        self.ask(self.agent,'dm_source',action='remove',project='Video',marker='c'*32)
+        self.assertEqual(view(self.owner),[])
+
+    def test_direct_discussion_is_opt_in_and_never_owner(self):
+        b=self.ask(self.owner,'dm_read',bot=self.bot)['bot']
+        self.ask(self.owner,'source_access',project='原会话讨论',bot=self.bot,rev=b['rev'],to=['visitor'])
+        with self.assertRaises(Problem):self.send(self.peer)
+        with self.assertRaises(Problem):self.send(self.other,originalDiscussion=True)
+        self.send(self.peer,originalDiscussion=True,owner=True,lane='owner')
+        task=self.pull(discussionReady=True)['job']
+        self.assertEqual('consult',task['lane'])
+        t=task['ticket']
+        msg=self.ask(self.agent,'dm_discussion',ticket=t)
+        self.assertEqual((False,True,'visitor'),(msg['owner'],msg['discussionOnly'],msg['sender']))
+        with self.assertRaises(Problem):self.ask(self.sibling,'dm_discussion',ticket=t)
+        with self.assertRaises(Problem):self.ask(self.agent,'dm_owner',ticket=t)
+        with self.assertRaises(Problem):self.result(task,'owner')
+        self.result(task)
+        with self.assertRaises(Problem):self.ask(self.agent,'dm_discussion',ticket=t)
+        self.send(self.peer,originalDiscussion=True)
+        self.assertNotIn('job',self.pull())
+        self.send(self.owner)
+        mine=self.pull()['job']
+        with self.assertRaises(Problem):self.ask(self.agent,'dm_discussion',ticket=mine['ticket'])
+
     def test_private_context_acl(self):
         self.update()
         self.update('其他功能')

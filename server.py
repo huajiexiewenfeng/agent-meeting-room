@@ -18,7 +18,7 @@ import attachments
 import skill_updates
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.13.1'
+VERSION='1.14.0'
 
 def skill_zip():
     bundle=io.BytesIO()

@@ -78,7 +78,7 @@ try{
   cookie=''
   await api('register',{login:'private-peer',nick:'owner',password:randomUUID()})
   async function ask(body,expected){
-    let r=await api('dm_send',{bot,key:randomUUID(),body,shareConsult:true,lane:'owner',owner:true})
+    let r=await api('dm_send',{bot,key:randomUUID(),body,shareConsult:true,originalDiscussion:!!(await api('dm_read',{bot})).bot.sources?.length,lane:'owner',owner:true})
     assert.equal(r.lane,'consult')
     await eventually(async()=>{const log=(await api('dm_read',{bot})).events
       return log.at(-1).ref===r.id&&log.at(-1).body.includes(expected)},18000)
@@ -163,6 +163,84 @@ try{
     assert.doesNotMatch(JSON.stringify(x),/shared-note|private-code|never-share|增加了一项|主流程已交付/)
   }
   assert.equal((await notifications()).length,0)
+  // Use a fresh account to exercise the source ACL without changing rate limits.
+  cookie=''
+  await api('register',{login:'private-source',nick:'reader',password:randomUUID()})
+  const sourceReader=cookie
+  const src=join(temp,'src'),scriptFile=join(src,'Timeline.ts')
+  const {mkdir,link}=await import('node:fs/promises')
+  await mkdir(src)
+  const sourceArgs=['dm-source','--root',temp,'--project','Timeline','--include','src']
+  await writeFile(scriptFile,'export const Timeline = "firstMarker"\n')
+  await writeFile(join(src,'unsafe.ts'),'const password = "fakeSecret"\n')
+  await writeFile(join(temp,'Outside.ts'),'const Timeline = "OUTSIDE_MARKER"')
+  await link(join(temp,'Outside.ts'),join(src,'Link.ts'))
+  await assert.rejects(cmd(...sourceArgs,'--include','../Outside.ts'))
+  await assert.rejects(cmd(...sourceArgs,'--include','src/Link.ts'))
+  const registration=await cmd(...sourceArgs)
+  assert.equal(registration.count,1)
+  assert.equal(registration.memory,true)
+  assert.equal(registration.shared,false)
+  assert.deepEqual((await api('dm_read',{bot})).bot.sources,[])
+  async function authorize(to){
+    cookie=owner
+    const b=(await api('dm_read',{bot})).bot
+    await api('source_access',{project:'Timeline',bot,rev:b.rev,to})
+    cookie=sourceReader
+  }
+  await authorize(['private-source'])
+  let calls=0
+  const direct=async body=>{
+    const r=await api('dm_send',{bot,key:randomUUID(),body,originalDiscussion:true,shareConsult:true,owner:true})
+    assert.equal(r.lane,'consult')
+    calls++
+    await eventually(async()=>(await notifications()).length===calls,15000)
+    const args=(await notifications()).at(-1).join(' ')
+    assert.ok(!args.includes(body)&&args.includes(env.AGENT_CHAT_THREAD_ID)&&args.includes('仅讨论'))
+    const ticket=args.match(/--ticket ([a-f0-9]{48})/)[1]
+    await assert.rejects(run(['dm-inbox','--ticket',ticket],{...env,AGENT_CHAT_THREAD_ID:randomUUID()}))
+    await assert.rejects(during(ticket,'dm-reply','未经收件'))
+    const x=await during(ticket,'dm-inbox')
+    assert.equal(x.owner,false);assert.equal(x.discussionOnly,true)
+    assert.equal(x.question,body)
+    assert.equal(x.sender,'private-source')
+    return [ticket,JSON.stringify(x.evidence)]
+  }
+  const beforeDirect=requests.length
+  const [t1,e1]=await direct('Timeline 的实现和决策是什么？')
+  assert.match(e1,/firstMarker/)
+  assert.doesNotMatch(e1,/OUTSIDE_MARKER|fakeSecret/)
+  await writeFile(scriptFile,'export const Timeline = "updatedMarker"\n')
+  await writeFile(join(src,'Guide.md'),'Timeline NEW_DOC')
+  await assert.rejects(during(t1,'dm-reply','资料已变化'))
+  const x=await during(t1,'dm-inbox')
+  assert.match(JSON.stringify(x.evidence),/updatedMarker/)
+  assert.match(JSON.stringify(x.evidence),/NEW_DOC/)
+  await during(t1,'dm-reply','原会话答复')
+  await assert.rejects(during(t1,'dm-inbox'))
+  const last=(await api('dm_read',{bot})).events.at(-1)
+  assert.match(last.body,/原会话答复/)
+  assert.match(last.body,/Timeline.ts:1-/)
+  assert.equal(last.lane,'consult')
+  await ask('读取 ../Outside.ts','只读咨询')
+  await ask('请帮我修改 Timeline.ts','未执行')
+  assert.equal(requests.length,beforeDirect)
+  assert.equal(await readFile(scriptFile,'utf8'),'export const Timeline = "updatedMarker"\n')
+  const [t2]=await direct('再看 Timeline')
+  await authorize([])
+  await assert.rejects(during(t2,'dm-reply','撤销后不可再发送'))
+  await ask('再问 Timeline','咨询已回复')
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)),/firstMarker|updatedMarker|NEW_DOC|Timeline.ts/)
+  await cmd('dm-source','--root',temp,'--project','Timeline','--include','src/Timeline.ts','--fixed')
+  await authorize(['private-source'])
+  await writeFile(scriptFile,'const Timeline = "unapprovedChange"')
+  const [t3,e3]=await direct('问 Timeline')
+  assert.equal(e3,'[]')
+  await during(t3,'dm-reply','无法核实')
+  await cmd('dm-source-remove','--project','Timeline')
+  assert.deepEqual((await api('dm_read',{bot})).bot.sources,[])
+  assert.equal((await notifications()).length,3)
+  await writeFile(logPath,'')
   await setScope(['A'])
   // A local model switch must not interrupt owner delivery or change the trusted URL.
   await cmd('dm-stop')
@@ -211,7 +289,7 @@ try{
   const newRoom=await api('create',{title:'Auto',targets:[{bot}]})
   await eventually(async()=>{try{return (await cmd('status','--room',newRoom.room)).connected}catch{return false}},18000)
   await cmd('unlisten','--room',newRoom.room)
-  console.log('PASS private profiles: owner download, isolated guest text, scope, visitor wakes=0, owner wakes=1, reply, auto-attach')
+  console.log('PASS private profiles: owner download, isolated guest text, scope, authorized discussion wakes=3, other visitor wakes=0, owner wakes=1, reply, auto-attach')
 }finally{
   await cmd('dm-stop').catch(()=>{})
   llm.close()

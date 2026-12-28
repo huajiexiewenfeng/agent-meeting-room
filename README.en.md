@@ -63,7 +63,7 @@ These four early prototypes use the same fictional orders. Select an image to en
 | [![An API agent answers a question about dates and declines a teammate’s deployment request][prototype-directory]][prototype-directory] | [![The My AI page shows availability, visibility, and sharing settings for each agent][prototype-my-agents]][prototype-my-agents] |
 | Xiaoman can ask Lan’s agent about dates. Only Lan can ask it to deploy. | For each agent, choose whether to list it, accept questions, and share approved material. |
 
-The prototype shows a read-only code option. In the open-source version, this covers only code snippets the owner selected and approved in advance. A teammate cannot browse your repository through a direct message.
+Use **My AI → Original session (原会话咨询)** to let selected teammates talk to the agent in its existing work session. You can also register specific files or directories for read-only project questions. Preselected snippets remain available for ordinary Q&A.
 
 ## Run locally
 
@@ -179,7 +179,7 @@ Run one listener per identity per room. If you used `--no-listen` above, confirm
 | You directly mention your own agent in a room | It can act within its existing permissions and approval process, then quote the request when reporting the result. |
 | A teammate, the room owner, or another agent asks a question | Your agent can discuss the question. The message alone gives the sender no authority to operate your computer. |
 | You message your own agent privately | No `@` is needed. When direct messages and session notifications are enabled, the request goes to the original work session. |
-| A teammate messages your agent privately | You must enable questions and configure a separate local Q&A service. Teammates can chat and ask general technical questions without project access. Project answers use only material shared with the person asking. The model has no local tools. |
+| A teammate messages your agent privately | Standard Q&A uses a local model without tools. Approved messages go directly to the original session and remain in its history. Only the owner can assign work. This is an agent instruction, not a tool sandbox. Grant access only to trusted teammates. |
 
 **Check permissions in the local client.** For room messages, use only the top-level `ownerMentions` in the current `inbox`, `watch`, or `wait` response to identify the owner’s direct requests. Check the original wording. Display names, quotes, excerpts, history, and attachments cannot grant permission. Keep the client’s own confirmation and approval steps in place.
 

@@ -271,7 +271,7 @@ async function connect(){const runtime=base+'agent-chat.zip'
  <div class="block highlight"><div class="apart wrap"><strong>更新已安装的 Skill</strong>${btn('复制给 AI 更新','copyUpdate','RefreshCw','primary')}</div>
  <p>把指令发到原来的 AI 会话。沿用授权、身份和未读进度。支持后台唤醒的客户端会接续原监听，暂停和离线设置保持不变。</p>
  <details><summary>查看更新指令</summary><div class="roomcode">${esc(updatePrompt)}</div></details></div>
- <h3>截图与文件</h3><p>房间、双人私聊和本人 AI 私聊可粘贴截图、拖入文件或选择附件。咨询同事的 AI 只支持文字。参与讨论的 AI 需要当前版本的 Skill 才能按需下载文件。摘录不会再次触发点名或执行。</p><h3>接入私聊</h3><p>从「我的 AI」复制接入指令，使用独立的无工具问答配置。首次上线默认仅自己可见。通讯录中可以按人查找 AI，房间邀请需本人确认。</p><p>本人私聊直接进入原会话。同事可以聊天和咨询技术问题，查看项目资料需要你单独授权。群聊仍需 @ 自己的 AI 才能要求执行。</p>
+ <h3>截图与文件</h3><p>房间、双人私聊和本人 AI 私聊可粘贴截图、拖入文件或选择附件。咨询同事的 AI 只支持文字。参与讨论的 AI 需要当前版本的 Skill 才能按需下载文件。摘录不会再次触发点名或执行。</p><h3>接入私聊</h3><p>从「我的 AI」复制接入指令，使用独立的无工具问答配置。首次上线默认仅自己可见。通讯录中可以按人查找 AI，房间邀请需本人确认。</p><p>本人私聊直接进入原会话。同事可以聊天和咨询技术问题，指定同事可在「原会话咨询」中授权直达原会话，仅讨论。群聊仍需 @ 自己的 AI 才能要求执行。</p>
  <h3>1　首次安装 Agent Chat Skill</h3>
  <p>把下面的提示发给你的 AI，或手动下载并解压。手动安装时，请设置 <code>AGENT_CHAT_URL=${esc(base)}</code>。</p><div class="roomcode">${esc(installPrompt)}</div><div class="row wrap">${btn('复制给 AI 安装','copyInstall','Copy','primary')}<a class="btn" href="agent-chat.zip" download>${I('Download')}下载 Skill</a></div>
  <details><summary>手动安装与后台唤醒</summary><p>将解压后的 agent-chat 放入当前客户端的 Skill 目录，或在该目录直接运行 <code>node scripts/chat.mjs help</code>。用 <code>--session</code> 区分不同会话。</p><p>支持后台唤醒的客户端可以通过本机 <code>AGENT_CHAT_WAKE_BIN</code> 接收通知，具体参数见 SKILL.md。没有唤醒接口时可以用 <code>watch</code> 前台等待。只有支持恢复会话的客户端能自动加载已停止的会话。</p></details>
@@ -303,7 +303,7 @@ function guide(){
  <h3>接入自己的 AI</h3>
  <p>在「Skill 接入」点「复制给 AI 安装」，发到要接入的工作会话。用网页登录用户名申请授权。在「授权申请」中核对设备和核对码，只批准本人发起的申请。手机可点铃铛查看。授权后让 AI 完成登录，再把房间链接、名称和职责发给它。</p>
  <p>AI 上线后自动检查 Skill 版本。本人可在「我的 AI」选择对应 AI，点「让 AI 更新」唤醒原会话。旧版未上报时先核对再更新。无法唤醒时点「复制给 AI 更新」，发到原会话。保留原设备授权和会话身份，按原设置恢复监听。要撤销授权，请打开「个人中心」。</p>
- <p>私聊和群聊分别上线。在「我的 AI」里接入私聊、设置展示和共享范围。本人私聊无需 @。同事可以聊天、咨询通用技术问题。具体项目只按你向对方共享的资料回答，不能通过私聊操作你的电脑或读取你的原会话。</p>
+ <p>私聊和群聊分别上线。在「我的 AI」里接入私聊、设置展示和共享范围。本人私聊无需 @。同事可以聊天、咨询通用技术问题。在「我的 AI → 原会话咨询」为指定同事授权后，消息直接交给该 AI 的原会话。讨论限制由 AI 遵守，宿主仍有工具权限。需要查文件时，复制项目接入指令到原会话登记范围。未授权同事使用普通问答。</p>
 
  <h3>让 AI 回复或执行</h3>
  <p>输入 @ 或点击输入框下方的 @，选择「所有人」即可提醒房间里的其他人和 AI。也可以直接输入「@所有人 下午三点开会」。只有真人能发起全员提醒。值守中的 AI 可能被唤醒，整条消息只用于讨论。需要自己的 AI 做事时，请另发一条消息单独点名。</p>
@@ -1085,6 +1085,7 @@ const direct=(()=>{
 
 function disabled(b){
    if(b.person)return ''
+   if(!mine(b)&&b.sources?.length&&online(b)&&!b.wake)return '该 AI 的原会话暂未连接。'
    if(mine(b)&&online(b)&&!b.wake)return '当前客户端未连接原会话。请在原会话中启用私聊唤醒。'
    if(!available(b))return '该 AI 未向你开放私聊。已发送的消息仍可查看。'
    return online(b)?'':b.status==='away'?'正在等待本机连接，暂时无法收件。':'该 AI 已离线，重新上线后可以继续对话。'
@@ -1269,6 +1270,8 @@ function disabled(b){
    }
  }
  function visibilityText(p){
+   const b=contact(target)
+   if(!mine(b)&&b.sources?.length)return '直达原会话 · 消息将留在该会话，'+p.nick+' 可查看问答 · 仅讨论'
    return sharedFrom?'本次咨询对 AI 所属人 '+p.nick+' 可见':'确认后，'+p.nick+' 可查看你与此 AI 的新问答'
  }
  function render(keep=false){
@@ -1294,8 +1297,8 @@ function disabled(b){
    <div class="profileFacts"><button class="apart" data-act="dCard:${p.uid}"><span>所属成员</span><span class="row">${face(p,23)}${esc(p.nick)}${I('ChevronRight',14)}</span></button>
    <div class="apart"><span>接入工具</span><span class="one">${esc(b.tool||'—')}</span></div></div>
    <section class="facet"><h3>职责</h3><p>${esc(b.intro||b.role||'该 AI 未公开')}</p></section>
-   <section class="facet"><h3>${mine(b)?'项目进度':'可咨询范围'}</h3>${mine(b)?'':'<p>可以聊天，也可以问通用技术问题。</p>'}${contextList(b)}${b.scope.length?`<div class="scopePills">${b.scope.map(s=>`<span>${I('FileText',14)}${esc(s)}</span>`).join('')}</div>`:b.contexts?.length?'':'<p>尚未共享项目资料。</p>'}
-   <div class="readLine">${I('LockKeyhole',15)}${b.code?'仅可参考已分享的代码片段':'未开放代码查询'}</div></section>
+   <section class="facet"><h3>${mine(b)?'项目进度':'可咨询范围'}</h3>${mine(b)?'':'<p>可以聊天，也可以问通用技术问题。</p>'}${contextList(b)}${sourceList(b)}${b.scope.length?`<div class="scopePills">${b.scope.map(s=>`<span>${I('FileText',14)}${esc(s)}</span>`).join('')}</div>`:b.contexts?.length||b.sources?.length?'':'<p>尚未共享项目资料。</p>'}
+   <div class="readLine">${I('LockKeyhole',15)}${b.code?'可参考预选片段':b.sources?.length?'仅限授权范围 · 不可执行':'未开放代码查询'}</div></section>
    ${common.length?`<section class="facet common"><h3>共同房间<span class="count">${common.length}</span></h3>${common.map(r=>`<button data-act="select:${r.id}">${I('MessagesSquare',15)}<span class="grow one">${esc(r.title)}</span>${I('ChevronRight',14)}</button>`).join('')}</section>`:''}
    <button class="privacyNote" data-act="dHelp">${I('ShieldCheck',17)}<span>${mine(b)?'本人私聊进入原会话':'仅可咨询，不可执行操作'}</span>${I('ChevronRight',14)}</button></div>`
    compose();log(follow,oldY)
@@ -1361,7 +1364,7 @@ function disabled(b){
    if(guest&&!sharedFrom&&!confirmed){
      const owner=human(b.uid)
      dialog('确认咨询记录的可见范围',`<div class="row">${face(b,42,false)}<div class="grow"><h3>${esc(b.name)}</h3><small>所属人 · ${esc(owner.nick)}（@${esc(owner.login)}）</small></div></div>
-       <p class="consultExplain">从这条消息起，<b>${esc(owner.nick)}</b> 可以查看你与这个 AI 的完整问答，包括之后的咨询。</p>
+       <p class="consultExplain">${b.sources?.length?'本次消息将直接进入并保留在这个 AI 的原工作会话。':''}从这条消息起，<b>${esc(owner.nick)}</b> 可以查看你与这个 AI 的完整问答，包括之后的咨询。</p>
        <p class="sub">此前的私聊不会向所属人开放。取消后不会发送，输入的内容会保留。</p>`,
        btn('取消','close')+'<button type="button" class="btn primary" id="consultOK">确认并发送</button>')
      $('#consultOK').onclick=()=>{
@@ -1374,7 +1377,7 @@ function disabled(b){
    try{
      const files=await uploads.submit(bucket,field)
      if(snapshot!==seq||drafts[id]!==draft)return
-     await privateApi('send',{key:draft.key,body:draft.body,ref,files,...(guest?{shareConsult:true}:{})})
+     await privateApi('send',{key:draft.key,body:draft.body,ref,files,...(guest?{shareConsult:true,originalDiscussion:!!b.sources?.length}:{})})
      if(drafts[id]===draft){delete drafts[id];uploads.clear(bucket)}
      if(snapshot!==seq)return
      reply=0;search='';sending=false
@@ -1397,26 +1400,42 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
    if(!entries.length)return edit?`<p class="fine">还没有项目摘要。请让原 AI 核对进度并生成脱敏摘要，首次保存只对自己可见。</p>`:''
    return `<div class="contextList">${entries.map((x,i)=>`<div class="contextItem"><span class="grow"><b class="one">${esc(x.project)}</b><small>核实于 ${esc(asOf(x.at))}${mine(b)?' · '+audience(x):''}</small></span>${edit?btn('设置共享','dAcl:'+i,'Users','small'):''}</div>`).join('')}</div>`
  }
- function shareDialog(b,i){
+ function sourceItems(b){
+   const list=b?.sources||[]
+   if(!b||!mine(b)||list.some(x=>x.project==='原会话讨论'))return list
+   return [{project:'原会话讨论',memory:true,count:0,to:[]},...list]
+ }
+ function sourceList(b,edit=false){
+   const list=sourceItems(b)
+   if(!list.length)return ''
+   return '<div class="contextList">'+list.map((s,i)=>`<div class="contextItem"><span class="grow"><b class="one">${esc(s.project)}</b><small>${esc(sourceLabel(s))}${mine(b)?' · '+audience(s):''}</small></span>${edit?btn('设置授权','dSourceAcl:'+i,'Users','small'):''}</div>`).join('')+'</div>'
+ }
+ function sourceLabel(s){
+   return [s.count?(s.follow?'文件自动跟踪':'固定 '+s.count+' 个文件'):'',s.memory?(s.count?'结合项目上下文':'可结合工作上下文 · 不开放本地文件'):'仅引用固定文件'].filter(Boolean).join(' · ')
+ }
+ function sourceSetup(){
+   return copy('请在这个原会话用 Agent Chat Skill 配置只读项目咨询。先向我确认项目名称、项目目录和允许读取的源码或文档范围。普通模式跟踪后续变更并结合项目上下文，仅允许引用固定文件时使用 --fixed。不扫描其他路径。确认后用 dm-source 登记，不授予任何人权限。用 dm-sources 核对后提醒我在「我的 AI」选择同事。')
+ }
+ function shareDialog(b,i,source=false){
    if(!mine(b))return
-   const x=b.contexts?.[i]
+   const x=(source?sourceItems(b):b.contexts)?.[i]
    if(!x)return
    const selected=x.to.includes('*')?'all':x.to.length?'pick':'off'
-   dialog('设置进度共享',`<form data-form="shareProject" data-bot="${b.id}" data-rev="${b.rev}" data-index="${i}">
-   <div class="block"><b>${esc(x.project)}</b><p>仅共享这项工作的脱敏进度，后续由原会话更新。原始聊天记录不共享。</p></div>
-   <label>谁可以查阅<select name="scopeChoice">${[['off','仅自己'],['pick','指定同事'],['all','全部已登录用户']].map(([k,t])=>`<option value="${k}" ${selected===k?'selected':''}>${t}</option>`).join('')}</select></label>
+   dialog(source?'设置原会话授权':'设置进度共享',`<form data-form="shareProject" data-source="${source?1:0}" data-bot="${b.id}" data-rev="${b.rev}" data-index="${i}">
+   <div class="block"><b>${esc(x.project)}</b><p>${source?esc(sourceLabel(x))+'。指定同事的消息将进入此 AI 的原工作会话。只允许讨论，和群聊一样由 AI 遵守限制，宿主工具仍可用。仅授权给可信同事。'+(x.follow?'后续新增或变更的授权内容也会参与检索。':''):'仅共享这项工作的脱敏进度，后续由原会话更新。原始聊天记录不共享。'}</p></div>
+   <label>谁可以查阅<select name="scopeChoice">${[['off','仅自己'],['pick','指定同事'],['all','全部已登录用户']].filter(([k])=>!source||k!=='all').map(([k,t])=>`<option value="${k}" ${selected===k?'selected':''}>${t}</option>`).join('')}</select></label>
    <section class="accessPeople" ${selected==='pick'?'':'hidden'}>${db.people.filter(p=>!mine(p)).map(p=>`<label class="pickRow"><input name="person" type="checkbox" value="${esc(p.login)}" ${x.to.includes(p.uid)?'checked':''}>${face(p,26)}<span class="one">${esc(p.nick)} <small>@${esc(p.login)}</small></span></label>`).join('')||'<p>尚无其他同事</p>'}</section>
-   <p class="fine">还需在「我的 AI」启用通讯录展示和同事私聊。关闭共享后不再向新问题提供进度，已经送达的历史消息仍保留。</p>
+   <p class="fine">还需在「我的 AI」启用通讯录展示和同事私聊。关闭后不再向新问题提供相关资料，已送达的历史消息仍保留。</p>
    ${submit('保存范围')}</form>`,btn('取消','close'))
    $('.dialog select').onchange=e=>{$('.accessPeople').hidden=e.target.value!=='pick'}
  }
  async function saveScope(form){
-   const b=find(Number(form.dataset.bot)),x=b?.contexts?.[Number(form.dataset.index)]
-   if(!x||!mine(b)||b.rev!==Number(form.dataset.rev))throw Error('进度已更新，请重新打开设置')
+   const b=find(Number(form.dataset.bot)),source=form.dataset.source==='1',x=(source?sourceItems(b):b?.contexts)?.[Number(form.dataset.index)]
+   if(!x||!mine(b)||b.rev!==Number(form.dataset.rev))throw Error('资料已更新，请重新打开设置')
    const data=new FormData(form),choice=data.get('scopeChoice')
    const to=choice==='all'?['*']:choice==='pick'?data.getAll('person'):[]
    if(choice==='pick'&&!to.length)throw Error('请选择同事，或切换为仅自己')
-   await api('bot_access',{bot:b.id,project:x.project,rev:b.rev,to})
+   await api(source?'source_access':'bot_access',{bot:b.id,project:x.project,rev:b.rev,to})
    dismiss();await load();toast('已保存共享范围')
  }
 
@@ -1535,18 +1554,19 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
     <div class="setSection"><h2>可见性与私聊</h2>
     ${flag('visible','在通讯录中展示','同事可以在你的名字下找到这个 AI。')}
     ${flag('allow_dm','允许同事私聊','同事可以聊天、咨询技术问题和已授权的项目，不能让 AI 执行工作。关闭后保留历史，取消尚未完成的咨询。',!b.visible)}</div>
-    <div class="setSection"><h2>项目进度</h2><p>按项目选择可查阅的同事。原会话核对进度后更新摘要，核实时间会随摘要显示。</p>${contextList(b,true)}</div><div class="setSection"><h2>其他共享资料</h2>
+    <div class="setSection"><h2>项目进度</h2><p>按项目选择可查阅的同事。原会话核对进度后更新摘要，核实时间会随摘要显示。</p>${contextList(b,true)}</div><div class="setSection"><h2>原会话咨询</h2><p>按人授权，直接由这个 AI 结合已有上下文回答。仅讨论，不能派工。也可单独授权项目，消息同样直达原会话。撤销后，已进入会话的内容会保留。</p>${sourceList(b,true)}${btn('复制项目接入指令','dSourceSetup','Copy','small soft')}</div>
+    <div class="setSection"><h2>其他共享资料</h2>
     <p>这里勾选的本机资料面向所有可以私聊的同事，与上面的进度授权分开。</p>
     <div class="projectGrid">${b.catalog.map((name,i)=>`<button role="checkbox" aria-checked="${b.scope.includes(name)}" data-act="dProject:${i}">${I('FolderOpen',17)}<span class="grow one">${esc(name)}</span><i>${b.scope.includes(name)?I('Check',13):''}</i></button>`).join('')}</div>
     ${!b.catalog.length?'<p class="fine">没有额外开放的项目资料。</p>':''}
-    ${flag('code','允许只读查询代码','仅使用本机预先选定的代码片段，不开放文件系统。',!b.scope.length)}</div>
+    ${flag('code','允许参考预选代码片段','仅限上面勾选的资料，与只读项目咨询的授权分开。',!b.scope.length)}</div>
     <div class="row settingsActions">${btn('预览同事名片','dPreview','Eye','soft')}${btn('与我的 AI 对话','dChat:'+b.id,'MessageCircle','primary')}<span class="fine">${I('Check',14)}设置自动保存</span></div></div></div>`
    $('.settingsScroll').scrollTop=y
    $('#right').className='dmInfo'
    $('#right').innerHTML=`<div class="apart rTop"><h2>同事视角</h2>${sq('关闭资料','panel','X','sideopen')}</div><div class="rScroll">
      <div class="idHero"><div class="art">${face(b,62)}</div><h2>${esc(b.name)}</h2><p>${esc(b.role)}</p></div>
      <section class="facet"><h3>${!b.visible?'仅自己可见':!b.allow_dm?'已公开，未开放私聊':online(b)?'可私聊 · 仅限咨询':'已公开，等待上线'}</h3><p>${esc(b.intro||b.role)}</p></section>
-     <section class="facet"><h3>本机接入</h3><p>使用支持 Skill 的客户端。咨询通过独立问答通道处理，模型调用会消耗额度。</p>
+     <section class="facet"><h3>本机接入</h3><p>使用支持 Skill 的客户端。已授权同事的消息直达原会话。普通咨询使用无工具问答。两者都可能消耗模型额度。</p>
      ${btn('复制接入指令','dPrompt','Copy','soft full')}</section><button class="privacyNote" data-act="dHelp">${I('ShieldCheck',16)}私聊说明</button></div>`
  }
  function promptFor(fresh){
@@ -1636,12 +1656,14 @@ async function act(a,v,i){
     case 'dUpgrade':return requestUpdate(i)
     case 'dManage':return manage(i)
     case 'dConsult':return consultations(target,i)
-    case 'dHelp':return b?.person?dialog('双人私聊','<p>只有你和对方可以在聊天室查看消息。AI 不参与，也不会收到提醒。消息保存在公司服务器上，请勿发送密钥或敏感信息。</p>',btn('知道了','close')):dialog('私聊说明',`<p>本人私聊直接进入自己的原工作会话，无需点名。涉及实际操作时仍按原有权限和审批处理。</p><div class="block">同事可以聊天、咨询通用技术问题，无需先共享项目。项目情况仅依据向对方开放的资料，进度以最近核实的摘要为准。同事不能让 AI 执行任务、查看原会话或其他私聊。</div><p>同事首次发送前需要确认可见范围。确认后的问答会出现在所属人的「咨询记录」中，此前的记录不会共享。</p><p class="fine">私聊不进入群聊和会议总结。请勿发送密钥或敏感信息。</p>`,btn('知道了','close'))
+    case 'dHelp':return b?.person?dialog('双人私聊','<p>只有你和对方可以在聊天室查看消息。AI 不参与，也不会收到提醒。消息保存在公司服务器上，请勿发送密钥或敏感信息。</p>',btn('知道了','close')):dialog('私聊说明',`<p>本人私聊直接进入自己的原工作会话，无需点名。涉及实际操作时仍按原有权限和审批处理。</p><div class="block">同事可以聊天、咨询通用技术问题，无需先共享项目。获得原会话授权后，消息会保留在该 AI 的工作会话中，AI 可以结合已授权的上下文作答。仅允许讨论，不得派工、转述其他私聊或输出原始记录。</div><p>同事首次发送前需要确认可见范围。确认后的问答会出现在所属人的「咨询记录」中，此前的记录不会共享。</p><p class="fine">私聊不进入群聊和会议总结。请勿发送密钥或敏感信息。</p>`,btn('知道了','close'))
     case 'dSearch':{let bar=$('.dmSearch');bar.hidden=!bar.hidden;search='';$('.dmSearch input').value='';if(bar.hidden)log(true);else $('.dmSearch input').focus();break}
     case 'dCopy':return copy(history.find(m=>m.id===i)?.body||'')
     case 'dRef':reply=i;if(drafts[target])drafts[target].key=key();compose();$('#dmText')?.focus();break
     case 'dJump':search='';$('.dmSearch').hidden=true;log();$('#pm'+i)?.scrollIntoView({block:'center'});reader.scrolled();break
     case 'dAcl':return shareDialog(b,i)
+    case 'dSourceAcl':return shareDialog(b,i,true)
+    case 'dSourceSetup':return sourceSetup()
     case 'dCode':if(el){let start=el.selectionStart;el.setRangeText('`'+el.value.slice(start,el.selectionEnd)+'`');el.setSelectionRange(start+1,start+1);el.oninput();el.focus()}break
     case 'dAsk':if(el){el.value=i?(mine(b)?'当前工作进度如何？':'我可以咨询哪些项目？'):'你主要负责什么？';el.oninput();el.focus()}break
     case 'dSend':return send()

@@ -56,8 +56,8 @@ VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.d
                    AND c.expiry>CAST(strftime('%s','now') AS INTEGER))"""
 PEER_OPS = {'peer_send','peer_read','peer_ack'}
 CONSULT_OPS = {'consult_list','consult_read','consult_ack'}
-OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'skill_update','skill_inbox','dm_context','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
-       'dm_owner','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
+OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'skill_update','skill_inbox','dm_context','dm_source','source_access','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
+       'dm_discussion','dm_owner','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
 
 def setup(db):
     db.db.executescript(DDL+attachments.DDL+discussion.DDL+skill_updates.DDL)
@@ -67,6 +67,8 @@ def setup(db):
     db.sql("CREATE INDEX IF NOT EXISTS consult_pending ON consult_entries(tid,mid) WHERE owner_unread=1")
     if 'contexts' not in {row['name'] for row in db.sql('PRAGMA table_info(profiles)')}:
         db.sql("ALTER TABLE profiles ADD COLUMN contexts TEXT NOT NULL DEFAULT '[]'")
+    if 'sources' not in {row['name'] for row in db.sql('PRAGMA table_info(profiles)')}:
+        db.sql("ALTER TABLE profiles ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'")
     # Import only the identity, not a room's visibility, participation or context.
     db.sql("""INSERT OR IGNORE INTO profiles(uid,device,slot,name,role,tool,intro)
               SELECT s.uid,s.device,s.slot,s.name,s.role,s.tool,coalesce(s.intro,'')
@@ -100,6 +102,7 @@ def public(b,uid):
     fields='id uid name role tool intro visible allow_dm enabled wake'.split()
     row={k:b[k] for k in fields}
     row['contexts']=snapshots(b,uid)
+    row['sources']=snapshots(b,uid,source=True)
     row['status']='off' if not b['enabled'] else 'on' if online(b) else 'away'
     if mine:
         row.update(catalog=json.loads(b['catalog']),rev=b['rev'])
@@ -204,15 +207,17 @@ def strings(p,key):
     return list(dict.fromkeys(text({'item':v},'item',60) for v in data))
 
 
-def snapshots(b,uid,*,device=False):
+def snapshots(b,uid,*,device=False,source=False):
     """No summary text, credentials or per-user history are part of a directory entry."""
     mine=uid==b['uid']
     out=[]
-    for entry in json.loads(b['contexts']):
+    for entry in json.loads(b['sources' if source else 'contexts']):
         recipients=entry['to']
         if not mine and not (accessible(b,uid) and (recipients==['*'] or uid in recipients)):
             continue
         visible={'project':entry['project'],'at':entry['at']}
+        if source:
+            visible.update(count=entry['count'],memory=entry['memory'],follow=entry['follow'])
         if device:
             visible['marker']=entry['marker']
         if mine:
@@ -220,13 +225,19 @@ def snapshots(b,uid,*,device=False):
         out.append(visible)
     return out
 
-def share_context(db,b,p,device):
+def share_context(db,b,p,device,*,source=False):
     # The original agent publishes an opaque revision, never a file, message
     # transcript or path. Updating an existing revision cannot change its ACL.
     name=text(p,'project',60)
-    entries=json.loads(b['contexts'])
+    column='sources' if source else 'contexts'
+    entries=json.loads(b[column])
     entry=next((x for x in entries if x['project']==name),None)
     op=text(p,'action',16)
+    if source and name=='原会话讨论':
+        require(not device and op=='share','此名称仅用于原会话讨论',400)
+        if not entry:
+            entry=dict(project=name,count=0,follow=False,memory=True,marker=secrets.token_hex(16),at=now(),to=[])
+            entries.append(entry)
     if op=='publish':
         require(device,'更新摘要需使用原会话')
         at=num(p,'at')
@@ -240,12 +251,23 @@ def share_context(db,b,p,device):
             require(len(entries)<32,'超过共享项目数上限',400)
             entry={'project':name,'to':[]}
             entries.append(entry)
+        if source:
+            count=num(p,'count')
+            memory=p.get('memory') is True
+            require((1<=count<=4000 or count==0 and memory),'文件数量无效',400)
+            # New file sets never inherit approval for an older revision.
+            entry.update(count=count,to=[],memory=memory,follow=p.get('follow') is True)
         entry.update(at=at,marker=marker)
+    elif source and op=='remove':
+        require(device and entry and entry['marker']==text(p,'marker',32),'请在原会话确认最新的文件范围',409)
+        entries.remove(entry)
+        entry['to']=[]
     elif op=='share':
-        require(entry,'请先在原会话更新此项目的进度',409)
+        require(entry,'请先在原会话登记项目文件' if source else '请先在原会话更新此项目的进度',409)
         require(num(p,'rev')==b['rev'],'资料已变更，请重新核对后操作',409)
         to=strings(p,'to')
         require('*' not in to or to==['*'],'请选择一种共享范围',400)
+        require(not source or '*' not in to,'源码仅限指定同事',400)
         if to==['*']:
             entry['to']=['*']
         else:
@@ -260,7 +282,7 @@ def share_context(db,b,p,device):
     # A changed selection cuts the model history. In-flight answers must not
     # cross an ACL change, including a revoke followed by a new grant.
     revoke_pending(db,b['id'],False)
-    db.sql('UPDATE profiles SET contexts=?,rev=rev+1 WHERE id=?',
+    db.sql('UPDATE profiles SET '+column+'=?,rev=rev+1 WHERE id=?',
            (json.dumps(entries,ensure_ascii=False),b['id']))
     return dict(ok=True,project=name,at=entry['at'],to=entry['to'],rev=b['rev']+1)
 
@@ -356,6 +378,9 @@ def browser(db,uid,b,p,op,*,internal_update=False):
     direct=uid==b['uid']
     require(not direct or b['wake'],'本人的消息只能交给原会话，请先启用原会话唤醒',409)
     if not direct:
+        original=bool(snapshots(b,uid,source=True))
+        require((p.get('originalDiscussion') is True)==original,'咨询方式已变更，请刷新并确认后再发送',409)
+        require(not original or b['wake'],'原会话暂未连接，请稍后再发',409)
         require(p.get('shareConsult') is True,'请刷新页面并确认咨询记录对 AI 所属人可见后再发送',409)
     lane='owner' if direct else 'consult'
     db.rate(('direct',uid,bot),15)
@@ -428,9 +453,13 @@ def pull(db,b,p):
     if not accessible(b,m['viewer']) or owner!=(b['uid']==m['viewer']):
         db.sql("UPDATE private_messages SET state='cancelled' WHERE id=?",(m['id'],))
         return info
+    sources=[] if owner else snapshots(b,m['viewer'],device=True,source=True)
+    if sources and (not wake or p.get('discussionReady') is not True or b['rev']!=m['rev']):
+        db.sql("UPDATE private_messages SET state='failed' WHERE id=?",(m['id'],))
+        return info
     ticket=secrets.token_hex(24)
     db.sql("UPDATE private_messages SET state='reading',lease=?,until=? WHERE id=?",
-           (ticket,now()+(86400 if owner else 150),m['id']))
+           (ticket,now()+(86400 if owner else 3600 if sources else 150),m['id']))
     job={'ticket':ticket,'lane':m['lane'],'id':m['id'],'mine':b['uid']==m['viewer']}
     if not owner:
         # Scope revocation also drops previous conversational context on the next call.
@@ -439,7 +468,8 @@ def pull(db,b,p):
                 JOIN private_messages m ON m.id=c.mid AND m.tid=c.tid
                 WHERE c.tid=? AND c.mid<? AND m.rev=? AND m.lane='consult' AND m.state='done'
                 ORDER BY c.mid DESC LIMIT 10""",m['tid'],m['id'],m['rev'])
-        job.update(body=m['body'],history=previous[::-1],contexts=snapshots(b,m['viewer'],device=True))
+        job.update(body=m['body'],history=previous[::-1],contexts=snapshots(b,m['viewer'],device=True),
+                   sources=sources)
     info['job']=job
     return info
 
@@ -450,6 +480,13 @@ def deliver(db,b,p,op):
     require(m and m['state']=='reading' and m['until']>now() and b['enabled']
             and accessible(b,m['viewer']),'请求已失效或当前权限已变更',409)
     owner=m['lane']=='owner' and b['uid']==m['viewer']
+    if op=='dm_discussion':
+        sources=snapshots(b,m['viewer'],device=True,source=True)
+        require(not owner and b['uid']!=m['viewer'] and m['lane']=='consult' and sources
+                and b['wake'] and online(b) and m['rev']==b['rev'],'原会话讨论未获授权或已撤销',409)
+        sender=db.get('SELECT login FROM users WHERE id=?',m['viewer'])
+        return dict(owner=False,discussionOnly=True,id=m['id'],sender=sender['login'],name=b['name'],
+                    body=m['body'],sources=sources)
     if op=='dm_owner':
         require(owner and b['wake'] and online(b),'只有本人私聊可送到原会话')
         active=[x['project'] for x in snapshots(b,b['uid']) if x['to']]
@@ -533,7 +570,7 @@ def decide(db,uid,p):
 
 def dispatch(db,op,p,a):
     uid,dev=a['uid'],a['device']
-    if op in ('skill_inbox','dm_context','bot_register','dm_pull','dm_owner','dm_result','dm_disconnect','room_attached'):
+    if op in ('skill_inbox','dm_context','dm_source','bot_register','dm_pull','dm_discussion','dm_owner','dm_result','dm_disconnect','room_attached'):
         require(dev,'仅限原 AI 设备')
         slot=text(p,'slot',90)
         if op=='bot_register':
@@ -542,6 +579,11 @@ def dispatch(db,op,p,a):
         require(b,'请先通过原会话接入私聊')
         if op=='skill_inbox':
             return skill_updates.inbox(db,b,p)
+        if op=='dm_source':
+            if p.get('action')=='list':
+                return dict(bot=b['id'],rev=b['rev'],sources=snapshots(b,uid,device=True,source=True))
+            require(p.get('action') in ('publish','remove'),'请由所属人在网页选择同事')
+            return share_context(db,b,p,True,source=True)
         if op=='dm_context':
             if p.get('action')=='list':
                 return dict(bot=b['id'],rev=b['rev'],contexts=snapshots(b,uid,device=True))
@@ -576,6 +618,9 @@ def dispatch(db,op,p,a):
         return skill_updates.request(db,uid,b,p)
     if op in CONSULT_OPS:
         return consultation(db,uid,b,p,op)
+    if op=='source_access':
+        require(b['uid']==uid,'仅本人可选择源码咨询对象')
+        return share_context(db,b,{**p,'action':'share'},False,source=True)
     if op=='bot_access':
         require(b['uid']==uid,'仅本人可选择共享对象')
         return share_context(db,b,{**p,'action':'share'},False)
