@@ -97,3 +97,59 @@ test('a changed thread or model is rejected before sending the audio and deliver
     assert.equal(closed,1)
   }
 })
+
+test('an existing desktop writer gets a single queued turn and only its correlated final answer is released',async()=>{
+  for(const fault of ['ok','other','mixed','failed','truncated','changed','lost','unknown','unavailable','reordered']){
+    const thread=randomUUID(),session='stable',signal=new AbortController().signal
+    const identity={id:thread,model:'original',modelProvider:'fixture'}
+    const route='a'.repeat(24)
+    let sent=0,closes=0,claimed,waits=0,reads=0
+    const con={
+      async call(op,p){
+        if(op!=='model/list')assert.equal(p.threadId,thread)
+        if(op==='thread/read'){
+          assert.equal(p.includeTurns,false)
+          return {thread:fault==='changed'&&sent?{...identity,model:'new'}:identity}
+        }
+        if(op==='model/list')return {data:[{model:'original',inputModalities:['audio']}]}
+        if(op==='thread/resume')throw Error(fault==='unavailable'?'audio_request':'audio_existing_writer')
+        if(op==='thread/queue/add'){
+          assert.ok(!sent++)
+          assert.equal(p.input[1].type,'audio')
+          claimed=p.clientUserMessageId
+          if(fault==='lost')throw Error('disconnected')
+          return {queuedSubmission:{clientUserMessageId:fault==='unknown'?'other':claimed}}
+        }
+        if(op==='thread/turns/list'){
+          assert.equal(p.itemsView,'notLoaded')
+          assert.ok(p.limit<=5)
+          const data=[{id:'prior',status:'completed'}]
+          if(sent){
+            if(reads++<2)data.unshift({id:'answer',status:reads===1?'inProgress':'interrupted'})
+            else data.unshift({id:'newer',status:'completed'},{id:'answer',status:fault==='failed'?'failed':'completed'})
+          }
+          return {data}
+        }
+        assert.equal(op,'thread/items/list')
+        assert.notEqual(p.turnId,'prior')
+        assert.ok(reads>=3)
+        const our=p.turnId==='answer'&&fault!=='other'
+        let items=[user(our?claimed:'unrelated'),final(our?'spoken':'unrelated text')]
+        if(fault==='mixed')items.splice(1,0,{type:'commandExecution'})
+        if(fault==='reordered'&&p.limit>1)items[0]=user('other')
+        if(!our)assert.equal(p.limit,1)
+        return {data:items.slice(0,p.limit).map(item=>({item,turnId:p.turnId})),
+          nextCursor:p.limit===1||fault==='truncated'?'more':null}
+      },
+      async receive(){throw Error('No subscription to another process')},
+      close(){closes++}
+    }
+    const fn=runInNewContext(turnFactory+part('async function desktopAudio(','async function nativeAudio(')+'\n;desktopAudio',
+      {randomUUID,thread,session,hash:()=>route,audioControl:async()=>con,delay:async()=>{if(++waits>4)throw Error('timeout')}})
+    const answer=fn({audioRoute:route,audio:'UklGRg=='},signal)
+    if(fault==='ok')assert.equal(await answer,'spoken')
+    else assert.ok(!await answer.catch(()=>null))
+    assert.equal(sent,fault==='unavailable'?0:1)
+    assert.equal(closes,1)
+  }
+})
