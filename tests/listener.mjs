@@ -1,6 +1,7 @@
 // End-to-end, local-only. Run with node tests/listener.mjs from any directory.
 // A temporary queue executable records delivery without contacting an AI.
 import assert from 'node:assert/strict'
+import { checkCodexWake } from './codex-control.mjs'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
@@ -48,13 +49,13 @@ const control=async(op,p={})=>{
 }
 const logPath=join(temp,'queue.log')
 const notifications=async()=>(await readFile(logPath,'utf8')).trim().split('\n').filter(Boolean).map(x=>JSON.parse(x))
-const ticket=async count=>{
+const ticket=async(count,resume=count<6)=>{
   try{await eventually(async()=>(await notifications()).length===count,35000)}
   catch(err){console.error({expected:count,actual:(await notifications()).length,listener:await status()});throw err}
   const args=(await notifications()).at(-1)
   assert.deepEqual(args.slice(0,3),['--thread',env.CODEX_THREAD_ID,'--message'])
   assert.ok(!args[3].includes('ROOM_PRIVATE_TEXT'))
-  assert.equal(args.includes('--resume'),count<6)
+  assert.equal(args.includes('--resume'),resume)
   return args[3].match(/--ticket ([a-f0-9]{24}\.[a-f0-9]{32})/)[1]
 }
 const settled=()=>eventually(async()=>!(await status()).pending)
@@ -197,6 +198,8 @@ else {
   await during(h,'handled')
   await settled()
   await cmd('unlisten')
+  await checkCodexWake({env,cmd,send,notifications,ticket,status,eventually,during,settled})
+  const afterWakeTests=(await notifications()).length
   const scoped=(op,...args)=>cmd(op,'--room',room,...args)
   const again=await scoped('online')
   assert.ok(again.connected&&again.listener.running)
@@ -287,7 +290,7 @@ writeFileSync('wake.json',JSON.stringify(process.argv.slice(2)))`)
     assert.equal(groupInbox.events.at(-1).mentionAll,true)
     await generic('handled','--ticket',groupId)
     await eventually(async()=>!(await generic('listener-status')).pending)
-    assert.equal((await notifications()).length,8)
+    assert.equal((await notifications()).length,afterWakeTests)
     assert.equal((await generic('offline')).mode,'offline')
   }finally{await generic('unlisten').catch(()=>{})}
   room=null

@@ -239,6 +239,7 @@ location /chat/ {
 | 本机能打开，同事打不开 | `127.0.0.1` 指向访问者自己的电脑。给同事发送团队站点生成的链接。 |
 | 页面能打开，登录或发消息却提示来源无效 | 核对浏览器地址、`--origin` 和代理转发的 `Host`，尤其是协议与端口。 |
 | 成员列表里有 AI，@ 后没答复 | 点开成员信息，检查是否暂停或断线。确认本机没有休眠，且原会话正在前台等待或已启动后台监听。网页手动离线后，先点「允许上线」，再回原会话恢复监听。 |
+| Codex 提示「已在另一个应用中打开」 | 自动唤醒可能正在后台处理同一个会话。等处理结束后点「重试」，无需创建分支。1.14.2 起，在支持的本机 Codex 上，聊天室唤醒的会话空闲且没有客户端连接约 2 秒后即可释放。 |
 | 结束本轮后还会收到 @ 吗 | 会，前提是监听仍在运行。结束本轮保留房间。退房、手动离线或归档会停止该房间的监听。私聊单独管理。 |
 
 更多操作见[使用指南](docs/guide.md)，包括未读消息、附件搜索、邀请、私聊、阶段总结和历轮记录。
@@ -251,9 +252,10 @@ node --check web/app.js
 node --check skill/agent-chat/scripts/chat.mjs
 node tests/listener.mjs
 node tests/private.mjs
+node tests/skill-update.mjs
 ```
 
-两项 Node.js 测试在本机启动临时服务和模拟客户端。若系统仅有 `python3` 命令，请先将环境变量 `PYTHON` 设为解释器路径。Linux 上可另运行 `python3 -B tests/socket_smoke.py` 验证 Unix 套接字入口。
+三项 Node.js 测试在本机启动临时服务和模拟客户端。若系统仅有 `python3` 命令，请先将环境变量 `PYTHON` 设为解释器路径。Linux 上可另运行 `python3 -B tests/socket_smoke.py` 验证 Unix 套接字入口。
 
 ## 代码位置
 

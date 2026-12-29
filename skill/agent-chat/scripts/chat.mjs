@@ -8,7 +8,8 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 const execute=promisify(execFile)
 import { homedir, hostname } from 'node:os'
-import { createHash, randomUUID } from 'node:crypto'
+import { get as httpGet } from 'node:http'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 
@@ -55,7 +56,7 @@ const identity=()=>({name:v.name,role:v.role,tool:v.tool||env.AGENT_CHAT_TOOL||(
 
 // One worker per local session and room. Only its scan pointer advances on
 // ordinary traffic. The session's actual read cursor changes on handled.
-const VERSION='1.14.1'
+const VERSION='1.14.2'
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const bindingKey=(s,r)=>hash(JSON.stringify([s,r]))
 const bindingFile=id=>'listener-'+id+'.json'
@@ -138,17 +139,139 @@ async function ensureDaemon(bin){
   if(await daemonReady(bin))return
   fail('无法连接本机 Codex 守护服务，未启用自动恢复。请核对 app-server daemon version 和 CODEX_HOME。')
 }
+// The CLI can enqueue exactly once but queue --resume cannot pass per-thread
+// settings to an already-running daemon. Use its local socket for resume only.
+// The Skill ships as three files on Node 20+, without external dependencies.
+// Browser WebSocket clients cannot connect to a Unix domain socket.
+async function codexChannel(){
+  if(!process.getuid||!isAbsolute(controlPath))return
+  const path=await realpath(controlPath)
+  const [file,parent]=await Promise.all([lstat(path),lstat(dirname(path))])
+  if(!file.isSocket()||[file,parent].some(s=>s.uid!==process.getuid()||(s.mode&0o022)))return
+  const key=randomBytes(16).toString('base64')
+  const accept=createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+  const [res,socket,head]=await new Promise((resolve,reject)=>{
+    const req=httpGet({socketPath:path,agent:false,headers:{
+      Connection:'Upgrade',Upgrade:'websocket','Sec-WebSocket-Version':'13','Sec-WebSocket-Key':key
+    },signal:AbortSignal.timeout(2000)})
+    req.once('upgrade',(...args)=>resolve(args))
+    req.once('response',res=>{res.destroy();reject(Error('No WebSocket upgrade'))})
+    req.once('error',reject)
+  })
+  if(res.statusCode!==101||res.headers.upgrade?.toLowerCase()!=='websocket'||res.headers['sec-websocket-accept']!==accept){
+    socket.destroy()
+    return
+  }
+  if(head.length)socket.unshift(head)
+  const messages=codexMessages(socket)
+  function close(){
+    if(socket.writable){
+      codexFrame(socket,8,Buffer.from([3,232])) // Normal WebSocket closure (1000).
+      socket.destroySoon()
+    }else socket.destroy()
+  }
+  let serial=0
+  async function call(method,params,timeout=12000){
+    const id=++serial
+    const timer=setTimeout(()=>socket.destroy(),timeout)
+    try{
+      codexFrame(socket,1,Buffer.from(JSON.stringify({id,method,params})))
+      for(;;){
+        const {value,done}=await messages.next()
+        if(done)throw Error('Codex disconnected')
+        if(value.id!==id||value.method)continue
+        if(value.error)throw Error(value.error.message)
+        return value.result
+      }
+    }finally{clearTimeout(timer)}
+  }
+  try{
+    await call('initialize',{clientInfo:{name:'agent_chat',version:VERSION}},2500)
+    codexFrame(socket,1,Buffer.from('{"method":"initialized"}'))
+    return {call,close}
+  }catch(e){close();throw e}
+}
+
+// Mask client frames. Requests carry only local metadata, never reminder text.
+function codexFrame(socket,opcode,data){
+  if(data.length>65535)throw Error('Oversized Codex request')
+  const mask=randomBytes(4)
+  const n=data.length
+  const header=Buffer.from(n<126?[128|opcode,128|n]:[128|opcode,254,n>>8,n&255])
+  for(let i=0;i<n;i++)data[i]^=mask[i%4]
+  socket.write(Buffer.concat([header,mask,data]))
+}
+
+async function* codexMessages(socket){
+  const stream=socket[Symbol.asyncIterator]()
+  let rest=Buffer.alloc(0)
+  async function read(n){
+    const buf=Buffer.allocUnsafe(n)
+    for(let offset=0;offset<n;){
+      if(!rest.length){
+        const part=await stream.next()
+        if(part.done)throw Error('Codex disconnected')
+        rest=part.value
+      }
+      const copied=rest.copy(buf,offset)
+      offset+=copied
+      rest=rest.subarray(copied)
+    }
+    return buf
+  }
+  let chunks=[],size=0
+  while(true){
+    const [a,b]=await read(2)
+    const fin=a&128,op=a&15
+    let n=b&127
+    if((a&112)||(b&128)||(op>=8&&(!fin||n>125)))throw Error('Invalid Codex frame')
+    if(n===126)n=(await read(2)).readUInt16BE()
+    else if(n===127)n=Number((await read(8)).readBigUInt64BE())
+    if(op===8)return
+    if(op===9){codexFrame(socket,10,await read(n));continue}
+    if(op===10){await read(n);continue}
+    size+=n
+    if(op!==(chunks.length?0:1)||size>4*1024*1024||chunks.length>=1024)throw Error('Invalid Codex message')
+    chunks.push(await read(n))
+    if(fin){
+      const value=JSON.parse(Buffer.concat(chunks,size).toString('utf8'))
+      chunks=[];size=0
+      yield value
+    }
+  }
+}
+
+const hasWriter=message=>/already has an active writer|already open in another|thread is busy/i.test(message)
+async function resumeQueued(channel,threadId){
+  try{
+    // Mirror queue --resume. Never change the settings of a loaded thread.
+    const {thread}=await channel.call('thread/read',{threadId,includeTurns:false})
+    if(thread?.id!==threadId)return 'resumeUnconfirmed'
+    const status=thread.status?.type
+    if(status==='active'||status==='idle')return 'existingWriter'
+    if(status!=='notLoaded')return 'resumeUnconfirmed'
+    const result=await channel.call('thread/resume',{threadId,excludeTurns:true,config:{thread_unload_delay_secs:2}})
+    return result?.thread?.id===threadId?'resumeRequested':'resumeUnconfirmed'
+  }catch(e){
+    return hasWriter(e.message)?'existingWriter':'resumeUnconfirmed'
+  }
+}
 async function postCodexReminder(b){
+  if(b.thread!==thread||!uuid.test(b.thread))fail('原会话不匹配')
   const args=['queue','--thread',b.thread,'--message',wakeMessage(b)]
-  if(b.autoResume)args.push('--resume')
-  const {stderr,stdout}=await execute(executable(),args,{windowsHide:true,timeout:45000,maxBuffer:131072})
-  if(!b.autoResume)return 'queueOnly'
-  // The CLI may exit zero even if the message was queued but resume failed.
-  // A separate desktop process can hold the writer and consume the same queue.
-  const result=stderr+'\n'+stdout
-  if(/already has an active writer|already open in another|thread is busy/i.test(result))return 'existingWriter'
-  if(/could not resume|failed to resume|resume failed|queued, but/i.test(result))return 'resumeUnconfirmed'
-  return 'resumeRequested'
+  const channel=b.autoResume?await codexChannel().catch(()=>null):null
+  // Fall back only BEFORE enqueue. A disconnect after enqueue must never
+  // trigger a second CLI call, even if we did not see the resume reply.
+  if(b.autoResume&&!channel)args.push('--resume')
+  try{
+    const {stderr,stdout}=await execute(executable(),args,{windowsHide:true,timeout:45000,maxBuffer:131072})
+    if(!b.autoResume)return 'queueOnly'
+    if(channel)return await resumeQueued(channel,b.thread)
+    const result=stderr+'\n'+stdout
+    if(hasWriter(result))return 'existingWriter'
+    if(/could not resume|failed to resume|resume failed|queued, but/i.test(result))return 'resumeUnconfirmed'
+    return 'resumeRequested'
+  }finally{channel?.close()}
 }
 async function postReminder(b){
   if(driver==='codex')return postCodexReminder(b)
