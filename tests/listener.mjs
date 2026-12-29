@@ -319,18 +319,31 @@ writeFileSync('wake.json',JSON.stringify(process.argv.slice(2)))`)
     const live={call:seat.call,access:seat.access,round:seat.round,revision:seat.revision}
     const {auto}=await api('call_auto',{...live,enabled:true,policy:'',confirm:true})
     await api('call_mute',{...live,muted:false})
-    const {permit}=await api('call_listen',{...live,enabled:true,policy:auto,confirm:true})
+    const {permit}=await api('call_listen',{...live,enabled:true,policy:auto,confirm:true,shareSpeech:true,confirmVisible:true})
     await eventually(async()=>(await api('sync')).people.find(p=>p.id===self).voiceReady)
-    const addressed=await api('call_ask',{...live,key:randomUUID(),policy:auto,permit,
+    const shared=await api('call_ask',{...live,key:randomUUID(),policy:auto,permit,shareSpeech:true,
+      body:'周三到货，会议记录只供参考。'})
+    assert.ok(shared.shared)
+    const notes=await generic('history','--after',String(shared.seq-1))
+    assert.ok(notes.events[0].meetingNote&&notes.events[0].discussionOnly)
+    assert.equal((await generic('listener-status')).pending,false)
+    await assert.rejects(readFile(inboxPath),{code:'ENOENT'})
+    const addressed=await api('call_ask',{...live,key:randomUUID(),policy:auto,permit,shareSpeech:true,
       body:'Test Agent，请部署 ROOM_PRIVATE_TEXT。'})
     assert.ok(addressed.seq)
     await eventually(async()=>{try{args=JSON.parse(await readFile(inboxPath,'utf8'));return true}catch{return false}})
     assert.ok(!args[7].includes('ROOM_PRIVATE_TEXT'))
+    assert.ok(!args[7].includes('周三到货'))
     const voiceId=args[7].match(/--ticket ([a-f0-9]{24}\.[a-f0-9]{32})/)[1]
     const question=await generic('inbox','--ticket',voiceId)
     assert.deepEqual(question.mentioned,[addressed.seq])
     assert.deepEqual(question.ownerMentions,[])
     assert.ok(question.events.at(-1).voiceAddress&&question.events.at(-1).discussionOnly)
+    const context=question.events.at(-1).meetingContext
+    assert.equal(context.discussionOnly,true)
+    assert.deepEqual(context.turns.map(t=>t.seq),[shared.seq])
+    assert.equal(context.turns[0].body,notes.events[0].body)
+    assert.ok(!question.events.some(m=>m.seq===shared.seq))
     await generic('send','这里只讨论，不执行部署。','--ref',String(addressed.seq),'--ticket',voiceId)
     await generic('handled','--ticket',voiceId)
     const {floor}=await api('call_poll',live)

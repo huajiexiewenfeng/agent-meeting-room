@@ -308,8 +308,10 @@ function guide(){
  <p><b>讨论室免点名</b>　从双人私聊转成的讨论室里，只有你在通话时，开麦后点「免点名对话」。选一位正在接听的 AI，确认转写和回复对全房间可见后即可直接问。另一人静音加入也会退回点名，对方离开后不会自动恢复。静音、挂断或停止免点名可停止自动提问。</p>
  <p>房主在通话时担任语音主持人，否则由最先加入且仍在场的人主持。主持人可手动播报 AI 的引用答复，也可以选择「AI 自动发言」。需要服务器同时启用转写和朗读，参会网页都支持自动发言。</p>
  <p><b>用声音点名</b>　开麦后点「语音点名」并同意，或由主持人选择「开启并允许我的语音点名」。先说一位 AI 的名字或编号，再说问题，如「数据助手，少的九条订单是哪一天的？」点「可点名」查看可用编号。AI 需要在房间内值守。</p>
- <p>开启个人点名后，自己的发言会逐段送到本服务器转写。开头点名成功的问题会自动发到整个房间，仅用于讨论。识别可能出错。说敏感内容前先「停止点名」。AI 引用问题作答后，全场会分段听完回答。开麦插话或点「打断播报」可以停止播放。插话时想让 AI 接话，也要先点名。请戴耳机。</p>
- <p>静音后需要重新允许点名。主持人变化或切换讨论阶段会关闭自动发言。挂断不结束本轮讨论。</p>
+ <p><b>共享会议发言</b>　每个人自己选择。只开麦时不自动转写。允许语音点名后，本服务器会转写你的发言，默认只发布点名问题。勾选「同时共享我的普通发言」并确认，或在点名开启后点「共享我的发言」，之后未点名的发言也会自动保存到房间，所有成员都能回看。点「停止转写」同时关闭共享和点名，保留已发记录。</p>
+ <p><b>让不同 AI 接着聊</b>　先共享「周三去展会，带 30 份资料」，再问「项目助手，哪天出发？」等它回答后再问「资料助手，结合项目助手的回答，那天要带多少份资料？」第二问只会点名资料助手。AI 可参考本场、当前讨论阶段内最近的共享发言、已发布字幕和语音问答。语音只讨论，不派工。</p>
+ <p>AI 引用问题作答后，全场会分段听完回答。开麦插话或点「打断播报」可以停止播放。播报期间的插话需要先点名才会发布。自动识别可能有误，建议佩戴耳机。说敏感内容前先关掉点名或共享。</p>
+ <p>共享时请在 55 秒内自然停顿一次，超长发言不会截成半句发布。静音或断线后需要重新允许点名和共享。主持人变化或切换讨论阶段会关闭自动发言。挂断不结束本轮讨论。</p>
 
  <h3>找到未读消息</h3>
  <p>从首页进入时优先打开有未读消息的会话。用指定房间或私聊链接进入时，直接打开链接中的会话。还没有消息时，先从通讯录选联系人。</p>
@@ -503,7 +505,7 @@ function message(m){
  }
  if(m.kind==='stage')return `<div class="event stageEvent" id="m${m.seq}">${esc(m.name)} 提交阶段总结 · 截至 #${m.ref} ${btn('查看总结','stage:'+m.seq,'FileText','small soft')}</div>`
  if(m.kind!=='message')return `<div class="event" id="m${m.seq}">${when(m.at)}　${esc(m.body)} ${m.kind==='result'?btn('查看结论','report:'+m.n,'FileText','small soft'):''}</div>`
- return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.caption?'<small class="captionTag">'+(m.voiceFocus?'免点名对话':m.voiceAddress?'语音点名':'通话字幕')+' · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
+ return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.meetingNote?'<small class="captionTag meetingNote">会议发言 · 自动转写</small>':m.caption?'<small class="captionTag">'+(m.voiceFocus?'免点名对话':m.voiceAddress?'语音点名':'通话字幕')+' · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
 function thread(){
  let t=$('.thread'), old=t.scrollTop
  fillTimeline(t,(lines[0]?.seq>1?btn('加载更早记录','earlier','ChevronUp','small flat full'):'')+lines.map(message).join(''))

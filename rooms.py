@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS mentions(
  rid TEXT NOT NULL,seq INTEGER NOT NULL,mid INTEGER NOT NULL REFERENCES seats,label TEXT NOT NULL,
  PRIMARY KEY(rid,seq,mid),FOREIGN KEY(rid,seq) REFERENCES events(rid,seq));
 CREATE INDEX IF NOT EXISTS mention_index ON mentions(rid,mid,seq);
+-- Text and speaker stay in the room event. Only index explicitly published
+-- turns and the addressed speaker's first linked answer.
+CREATE TABLE IF NOT EXISTS meeting_turns(
+ rid TEXT NOT NULL,seq INTEGER NOT NULL,first_seq INTEGER NOT NULL,kind TEXT NOT NULL,
+ reply_to INTEGER,PRIMARY KEY(rid,seq),UNIQUE(rid,reply_to),
+ FOREIGN KEY(rid,seq) REFERENCES events(rid,seq));
+CREATE INDEX IF NOT EXISTS meeting_history ON meeting_turns(rid,first_seq,seq);
 """
 
 class Problem(Exception):
@@ -611,7 +618,14 @@ class Store:
             require((not ro or ro['phase']!='paused') and
                     num(p,'round')==(ro or {}).get('n',0) and num(p,'rev')==(ro or {}).get('rev',0),
                     '讨论已变更或暂停，请先读取新状态',409)
-        targets,broadcast=self.resolve_mentions(rid,body,p.get('mentions',[]),seat)
+        meeting=seat['device'] and ref and self.get(
+            'SELECT kind,first_seq FROM meeting_turns WHERE rid=? AND seq=?',rid,ref)
+        if meeting:
+            # A reply quoting another AI's name is not a new human address.
+            require(not p.get('mentions'),'会议语音答复不能点名其他成员',400)
+            targets,broadcast={},False
+        else:
+            targets,broadcast=self.resolve_mentions(rid,body,p.get('mentions',[]),seat)
         if speech:
             require(not broadcast and set(targets)==set(p.get('mentions',[])),
                     '语音点名请从 @ 列表明确选择成员，不支持 @所有人',409)
@@ -621,6 +635,11 @@ class Store:
                     rest=rest.replace('@'+label,'')
                 require(rest.strip(),'请先转写或补充问题，再向成员提问',400)
         seq=self.event(rid,body,'broadcast' if broadcast else 'message',seat,ref,key)
+        if meeting and meeting['kind']=='question':
+            self.sql("""INSERT INTO meeting_turns(rid,seq,first_seq,kind,reply_to)
+                        SELECT rid,?,?,'answer',seq FROM mentions WHERE rid=? AND seq=? AND mid=?
+                        ON CONFLICT(rid,reply_to) DO NOTHING""",
+                     (seq,meeting['first_seq'],rid,ref,seat['id']))
         attachments.bind(self,seat['uid'],p,'room',rid,seq)
         self.db.executemany('INSERT INTO mentions VALUES(?,?,?,?)',
                             ((rid,seq,mid,label) for mid,label in targets.items()))
@@ -739,23 +758,44 @@ class Store:
             return {'room':room,'self':mid,'pos':seat['pos'],'events':[],'round':ro,'mode':'paused',
                     'more':False,'now':now(),'signal':'archived' if room['archived'] else None}
         before=num(p,'before')
-        fields="seq,n,kind,author,name,tool,body,ref,at,CASE WHEN kind='caption' THEN key END AS caption_key"
-        if before or ('after' not in p and op!='wait'):
-            rows=self.all(f'SELECT {fields} FROM events WHERE rid=? AND seq<? ORDER BY seq DESC LIMIT 80',
+        # Preserve the full transcript for history and host summaries. A waiting
+        # AI need not process side conversations or other speakers' answers.
+        delivery=bool(seat['device'] and (op=='wait' or (op=='sync' and p.get('inbox') is True)))
+        summary=ro and ro['host']==mid and (ro['phase'] in ('summary','retry') or ro['stage_seq'])
+        fields="""SELECT e.seq,e.n,e.kind,e.author,e.name,e.tool,e.body,e.ref,e.at,
+                         CASE WHEN e.kind='caption' THEN e.key END AS caption_key,t.kind AS meeting_kind
+                  FROM events e LEFT JOIN meeting_turns t ON t.rid=e.rid AND t.seq=e.seq
+                  WHERE e.rid=?"""
+        if before or ('after' not in p and op!='wait' and not delivery):
+            rows=self.all(fields+' AND e.seq<? ORDER BY e.seq DESC LIMIT 80',
                           rid,before or room['seq']+1)[::-1]
+            more=bool(rows and rows[-1]['seq']<room['seq'])
         else:
             if 'after' not in p:
                 after=seat['pos']
-            rows=self.all(f'SELECT {fields} FROM events WHERE rid=? AND seq>? ORDER BY seq LIMIT 80',rid,after)
+            args=[rid,after]
+            fields+=' AND e.seq>?'
+            if delivery and not summary:
+                fields+=""" AND (t.seq IS NULL OR EXISTS (SELECT 1 FROM mentions a
+                    WHERE a.rid=e.rid AND a.seq=e.seq AND a.mid=?))"""
+                args.append(mid)
+            rows=self.all(fields+' ORDER BY e.seq LIMIT 81',*args)
+            more=len(rows)>80
+            rows=rows[:80]
         # Keep pre-upgrade transcripts readable without loading the retired tables.
         for m in rows:
             caption_key=m.pop('caption_key')
+            meeting_kind=m.pop('meeting_kind')
             if m['kind']=='caption':
-                if caption_key and caption_key.split('-',2)[-1].startswith('auto-'):
+                if meeting_kind=='speech':
+                    m['meetingNote']=True
+                elif caption_key and caption_key.split('-',2)[-1].startswith('auto-'):
                     m['voiceAddress']=True
                     if caption_key.split('-',2)[-1].startswith('auto-focus-'):
                         m['voiceFocus']=True
                 m.update(kind='message',caption=True,discussionOnly=True)
+            elif meeting_kind=='answer':
+                m.update(meetingReply=True,discussionOnly=True)
             elif m['kind']=='broadcast':
                 # Keep the message format understood by existing listeners.
                 m['kind']='message'
@@ -770,8 +810,9 @@ class Store:
         targeted=[]
         if rows:
             by_seq={m['seq']:m for m in rows}
-            for tag in self.all('''SELECT seq,mid,label FROM mentions WHERE rid=? AND seq BETWEEN ? AND ?
-                   ORDER BY seq''',rid,rows[0]['seq'],rows[-1]['seq']):
+            marks=','.join('?' for _ in rows)
+            for tag in self.all(f'''SELECT seq,mid,label FROM mentions WHERE rid=? AND seq IN ({marks})
+                   ORDER BY seq''',rid,*by_seq):
                 m=by_seq[tag['seq']]
                 # Agents need their own notification and any explicit names, not a full room roster.
                 if seat['device'] and m.get('mentionAll') and tag['mid']!=mid and tag['label']=='所有人':
@@ -779,9 +820,11 @@ class Store:
                 m.setdefault('mentions',[]).append({'id':tag['mid'],'label':tag['label']})
                 if tag['mid']==mid:
                     targeted.append(tag['seq'])
+                    if delivery and m.get('caption'):
+                        m['meetingContext']=calls.meeting_context(self,rid,m['seq'])
         info={'room':room,'self':mid,'pos':seat['pos'],'events':rows,'round':ro,'mentioned':targeted,
               'mode':seat['mode'],
-              'more':bool(rows and rows[-1]['seq']<room['seq']),'now':now()}
+              'more':more,'now':now()}
         if op=='history':
             return info
         if seat['device'] and p.get('inbox') is True:

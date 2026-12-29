@@ -7,13 +7,14 @@ import { runInNewContext } from 'node:vm'
 
 const source=readFileSync(new URL('../web/voice-gate.js',import.meta.url),'utf8')
 const voiceGate=runInNewContext(source+'\nvoiceGate')
-function scenario(){
+function scenario(options={}){
   const speech=[],turns=[]
   let lengthWarnings=0,n=0
   const gate=voiceGate({
     activity:value=>speech.push(value),
     complete:(data,rate)=>{assert.equal(rate,48000);turns.push(Array.from(data,p=>p.index))},
-    tooLong:()=>lengthWarnings++
+    tooLong:()=>lengthWarnings++,
+    ...options
   })
   function frames(count,voiced=true,permit=true){
     while(count--){
@@ -66,6 +67,19 @@ test('hold the floor, discard an overlong utterance and resume on the next one',
   assert.equal(s.turns.length,1)
   assert.ok(s.turns[0][0]>720)
 })
+test('shared meeting speech fits a longer turn without posting fragments or changing the default',()=>{
+  const s=scenario({maxSeconds:()=>58})
+  s.frames(1375);s.frames(22,false)
+  assert.equal(s.turns.length,1)
+  assert.equal(s.turns[0][0],0)
+  assert.ok(s.turns[0].includes(1374))
+  s.frames(1480);s.frames(22,false)
+  assert.equal(s.warnings(),1)
+  assert.equal(s.turns.length,1)
+  s.frames(50);s.reset();s.frames(25,false)
+  assert.equal(s.turns.length,1)
+})
+
 test('bursts, keyboard clicks, continuous fan noise and stationary tones cannot send or interrupt',()=>{
   for(const rate of [16000,44100,48000]){
     for(const kind of ['noise','burst','click','hum']){

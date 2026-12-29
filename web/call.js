@@ -22,8 +22,8 @@ window.voiceCall=(()=>{
     if(voiceUI.recording)return toast('请先完成或取消语音录制')
     dialog('加入语音通话',`<p>${esc(data.room.title)} · 最多 4 位真人同时通话，AI 不占名额。</p>
      <p>加入后先听，点「开麦」才会使用麦克风。浏览器之间直连，可能向参会者显示网络地址，建议仅在可信网络中使用。</p>
-     <p>通话不保存原音。你可以手动转写并确认发布，或在主持人开启 AI 自动发言后，自愿开启语音点名。${data.room.discussion?'独自通话时可以开麦后选择一位 AI 免点名对话。':''}只有主动选择转写或语音问答，自己的声音才会送到本服务器转写。</p>
-     <p>自动发言期间开麦会报告是否正在说话。点名问题全房间可见，AI 回答可在通话中播放，任何人都能打断。建议佩戴耳机。</p>`,
+     <p>默认只通话。你可以手动转写并确认发布。开启语音点名后，本服务器会转写你的发言以识别点名，默认只保存点名问答。通话不保存原音。${data.room.discussion?'独自通话时可选一位 AI 免点名对话。':''}</p>
+     <p>选择「共享我的发言」后，普通发言也会自动保存。已发布的文字对全房间可见，AI 可据此回答。开启 AI 自动发言时会显示谁在说话，任何人都能打断播报。</p>`,
      btn('取消','close')+tool('join','静音加入','primary'))
   }
   async function join(){
@@ -39,7 +39,7 @@ window.voiceCall=(()=>{
       }
       const s=active={...x,room,self:data.self,links:new Map(),controller:new AbortController(),muted:true,
                       floor:null,caption:null,stage:'',retries:0,last:Date.now(),mic:null,loading:false,
-                      armed:'',serial:0,cooldown:0,turns:[],working:null}
+                      armed:'',sharing:false,serial:0,cooldown:0,turns:[],working:null}
       try{
         renew(s)
         sync(s,x)
@@ -88,15 +88,18 @@ window.voiceCall=(()=>{
   async function poll(s){
     while(alive(s)){
       try{
-        const x=await api('call_poll',{...params(s),rev:s.rev},s.controller.signal)
+        const x=await api('call_poll',{...params(s),rev:s.retries?0:s.rev},s.controller.signal)
         if(!alive(s))return
         const restored=s.retries>0
         if(Date.now()-s.last>12000)return lost(s)
-        renew(s);s.retries=0
+        renew(s)
         if(restored&&x.members.some(m=>m.id===s.self&&!m.muted)){
           await send(s,'mute',{muted:true})
           if(!alive(s))return
+          // Never reapply the pre-mute permit while waiting for the next poll.
+          continue
         }
+        s.retries=0
         if(x.rev>s.rev||restored)sync(s,x)
       }catch(err){
         if(!alive(s))return
@@ -104,7 +107,8 @@ window.voiceCall=(()=>{
         if(s.retries>3||Date.now()-s.last>12000||/已断开|已结束|归档|请先|无权/.test(err.message)){
           return lost(s)
         }
-        closeMic(s);status(s)
+        closeMic(s,'通话已恢复，麦克风保持静音。请手动开麦并重新选择转写方式。')
+        status(s)
         await new Promise(resolve=>setTimeout(resolve,800))
       }
     }
@@ -126,6 +130,7 @@ window.voiceCall=(()=>{
       }else if(wasFocused&&!x.focus)toast('免点名已停止，未发送的语音已丢弃')
     }
     s.focus=x.focus||0;s.solo=x.solo
+    s.supportsSharing=!!x.supportsSharing
     s.handsFree=x.handsFree
     s.pending=x.pending||[];s.queue=x.queue||[]
     s.members=x.members;s.rev=x.rev;s.host=x.host;s.round=x.round;s.revision=x.revision;s.first=x.first
@@ -232,10 +237,19 @@ window.voiceCall=(()=>{
     }
     status(s)
   }
-  function closeMic(s){
+  function closeMic(s,notice=''){
     const mic=s.mic
     disarm(s)
     if(!mic)return
+    if(notice){
+      s.micNotice=notice
+      // The dialog was for the old microphone. Never confirm it against
+      // a new track, or hide an unrelated room dialog.
+      if($('#confirmFocus')||$('#layer [data-call="optIn"]')){
+        s.approval=null
+        dismiss()
+      }
+    }
     s.mic=null
     mic.node?.close();voiceUI.release(mic.stream)
     mic.ctx.close().catch(()=>{})
@@ -261,16 +275,20 @@ window.voiceCall=(()=>{
       const mic=s.mic={ctx,stream,track:stream.getAudioTracks()[0]}
       mic.gate=voiceGate({
         activity:talking=>{
-          if(!alive(s))return
+          if(!alive(s)||s.mic!==mic)return
+          if(talking&&!mic.talking)mic.addressOnly=!!s.floor
+          mic.talking=talking
           if(s.auto)send(s,'talking',{policy:s.auto,talking,serial:++s.serial}).catch(()=>{})
           if(talking&&s.floor&&!s.floor.interrupted)interrupt(s,true).catch(reportError)
         },
         complete:(chunks,rate)=>enqueue(s,chunks,rate),
-        tooLong:()=>toast('这段发言太长，未发送。请在 20 秒内说完一个问题')
+        // Leave headroom for pre-roll and the trailing pause below the 60 s ASR limit.
+        maxSeconds:()=>s.sharing?58:24,
+        tooLong:()=>toast(s.sharing?'这段发言过长，未保存。请每隔 55 秒停顿一下':'这段发言太长，未发送。请在 20 秒内说完一个问题')
       })
       mic.track.onended=()=>{
         if(s.mic!==mic)return
-        closeMic(s);status(s)
+        closeMic(s,'麦克风采集已中断。请检查输入设备，再重新开麦。');status(s)
         send(s,'mute',{muted:true}).catch(reportError)
       }
       mic.node=await voiceUI.sample(ctx,stream,(packet,rate)=>observe(s,packet,rate))
@@ -278,6 +296,7 @@ window.voiceCall=(()=>{
       await send(s,'mute',{muted:false})
       if(!alive(s)||s.mic!==mic)return
       for(const link of s.links.values())await link.transceiver?.sender.replaceTrack(mic.track)
+      if(s.mic===mic)s.micNotice=''
     }catch(err){
       closeMic(s)
       if(alive(s)&&stream)send(s,'mute',{muted:true}).catch(()=>{})
@@ -291,6 +310,7 @@ window.voiceCall=(()=>{
   // Never treat a poll result alone as permission to turn on the local mic.
   function disarm(s){
     s.armed=''
+    s.sharing=false
     s.turns.length=0
     s.working?.abort()
     s.working=null
@@ -300,7 +320,8 @@ window.voiceCall=(()=>{
   function enqueue(s,chunks,rate){
     if(!alive(s)||s.floor||!s.armed||!s.mic||s.armed!==s.permit)return
     if(s.turns.length>=1)return toast('上一段还在转写，这句未发送，请稍后再问')
-    s.turns.push({chunks,rate,policy:s.auto,permit:s.armed,focus:s.focus,mic:s.mic,round:s.round,revision:s.revision})
+    s.turns.push({chunks,rate,policy:s.auto,permit:s.armed,focus:s.focus,mic:s.mic,round:s.round,revision:s.revision,
+                  shareSpeech:s.sharing,addressOnly:!!s.mic.addressOnly})
     processTurn(s)
   }
   const skipped={
@@ -308,7 +329,8 @@ window.voiceCall=(()=>{
     ambiguous:'没听清唯一的 AI，请用编号点名',
     incomplete:'请在名字后说出问题',
     unavailable:'这位 AI 暂时不能接听，未发送',
-    busy:'还在等 AI 回答，请稍后再问'
+    busy:'还在等 AI 回答，请稍后再问',
+    playback:'已打断，未共享插话。请再说一次或点名提问'
   }
   async function processTurn(s){
     if(s.working||!s.turns.length)return
@@ -329,10 +351,11 @@ window.voiceCall=(()=>{
       if(!voiceTranscript(body))return
       submitting=true
       const x=await api('call_ask',{...params(s),key:key(),body,policy:a.policy,permit:a.permit,
+                        shareSpeech:a.shareSpeech,addressOnly:a.addressOnly,
                         round:a.round,revision:a.revision,focus:a.focus},ctl.signal)
       if(!valid())return
       if(x.seq){
-        s.hint='已提问 #'+x.seq
+        s.hint=(x.shared?'发言已保存 #':'已提问 #')+x.seq
         refresh().then(()=>{if(alive(s))bottom()}).catch(reportError)
       }else s.hint=skipped[x.skipped]||'未发送'
     }catch(e){
@@ -349,7 +372,7 @@ window.voiceCall=(()=>{
 
   function canFocus(s){
     return data.room.discussion&&s.solo&&s.handsFree&&s.mic&&!s.loading&&!s.stage&&!s.floor&&
-      !s.focus&&!s.configuring&&!s.retries&&voiceUI.caps.asr&&voiceUI.caps.tts&&
+      !s.focus&&!s.sharing&&!s.configuring&&!s.retries&&voiceUI.caps.asr&&voiceUI.caps.tts&&
       (!current()||['live','done'].includes(current().phase))
   }
   function selectFocus(s){
@@ -388,16 +411,25 @@ window.voiceCall=(()=>{
   }
   function explain(s,cmd){
     const host=cmd==='auto'
+    const addSharing=cmd==='share'
+    const canListen=!!s.mic&&!s.stage&&!s.loading&&!s.retries
+    if(addSharing&&(!canListen||!s.armed||s.focus||s.sharing||!s.supportsSharing))return
     const people=data.people.filter(m=>m.ai)
     const ready=people.find(m=>m.voiceReady)
     const list=people.map(m=>`<div class="callAlias"><strong>${m.id} 号助手</strong>
       <span>${esc(m.name)}</span><small class="${m.voiceReady?'available':''}">${m.voiceReady?'可点名':'暂未接听'}</small></div>`).join('')
     const example=ready?`试着说「${ready.id} 号助手，下一步怎么安排？」`:'请先让一位房间 AI 开启值守。'
+    const notice='发言会自动转写并保存在房间，所有成员和 AI 都能回看，包括未参会的成员。请在 55 秒内自然停顿一次。只有点名才会唤醒 AI。'
     let foot=btn('关闭','close')
     if(cmd!=='aliases'){
-      s.approval={cmd,policy:s.auto,round:s.round,revision:s.revision,mic:s.mic}
-      const canListen=s.mic&&!s.stage&&!s.loading&&!s.retries
+      s.approval={cmd,policy:s.auto,round:s.round,revision:s.revision,mic:s.mic,permit:s.permit}
       foot=btn('取消','close')
+      if(addSharing){
+        return dialog('共享我的发言',`<div class="callExplain">
+          <p><strong>未点名的发言也会保存。</strong>${notice}</p>
+          <p>仅从确认后开始。点「停止转写」或静音即可关闭，已发布的文字会保留。语音只用于讨论。</p></div>`,
+          foot+tool('optIn','确认共享到房间','primary'))
+      }
       if(host)foot+=tool('enable',canListen?'仅开启自动发言':'开启自动发言',canListen?'':'primary')
       if(canListen)foot+=tool('optIn',host?'开启并允许我的语音点名':'允许我的语音点名','primary')
     }
@@ -405,25 +437,38 @@ window.voiceCall=(()=>{
       <div class="callExplain">${host?'<p>AI 会分段读完回答。有人插话或点「打断播报」时，全场停止播报。每位参会者分别决定是否开启语音点名。</p>':''}
         <p><strong>先说一位 AI 的名字或编号，再说问题。</strong>${esc(example)}</p>
         <div class="callList">${list||'房间里还没有 AI'}</div>
-        <p>允许语音点名后，浏览器先过滤短促杂音，再把检测到的发言送到服务器转写，不保存原音。插话也要先点名才会提问。问题和回答全房间可见，语音仅用于讨论。</p>
-        <p>识别可能出错。涉及敏感内容时请先停止点名，改用手动转写。静音或挂断后，需重新允许语音点名。</p>
+        <p>开启点名后，本服务器会转写你的发言，不保存原音。默认只在房间发布点名问答。AI 会参考本场已共享的发言和问答，语音只用于讨论。</p>
+        ${canListen&&s.supportsSharing&&cmd!=='aliases'?`<label class="callShareChoice">
+          <input id="shareSpeech" type="checkbox" aria-label="同时共享我的普通发言">
+          <span><b>同时共享我的普通发言</b><small>${notice}</small></span></label>`:''}
+        <p>自动转写可能有误。插话时请先点名，否则只打断播报，不保存插话。静音、挂断或断线后需重新开启。</p>
       </div>`,foot)
+    const check=$('#shareSpeech')
+    if(check){
+      const allow=$('#layer [data-call="optIn"]'),label=allow.textContent
+      check.onchange=()=>{
+        allow.textContent=check.checked?'确认共享并开启点名':label
+        if(host)$('#layer [data-call="enable"]').hidden=check.checked
+      }
+    }
   }
   async function configure(s,cmd){
     if(s.configuring)return
     const prev=s.approval
     s.approval=null
     const on=cmd==='enable'||cmd==='optIn'
+    const sharing=cmd==='optIn'&&(prev?.cmd==='share'||!!$('#shareSpeech')?.checked)
     if(on){
       dismiss()
       if(!prev||prev.policy!==s.auto||prev.round!==s.round||prev.revision!==s.revision||
-          (cmd==='optIn'&&(!s.mic||s.mic!==prev.mic||s.stage||s.retries))){
+          (cmd==='optIn'&&(!s.mic||s.mic!==prev.mic||s.stage||s.retries||s.permit!==prev.permit))||
+          (sharing&&!s.supportsSharing)){
         return toast('通话状态已变更，请重新确认')
       }
     }
     s.configuring=true
     try{
-      if(!on)disarm(s)
+      if(!on||sharing)disarm(s)
       status(s)
       if(cmd==='disable'||(on&&prev.cmd==='auto')){
         const x=await send(s,'auto',{enabled:on,policy:s.auto,round:s.round,revision:s.revision,confirm:on})
@@ -432,10 +477,14 @@ window.voiceCall=(()=>{
       }
       if(cmd==='optIn'||cmd==='optOut'){
         if(on&&(s.mic!==prev.mic||s.stage||s.retries||!s.auto))return
-        const x=await send(s,'listen',{enabled:on,policy:s.auto,confirm:on})
+        const x=await send(s,'listen',{enabled:on,policy:s.auto,confirm:on,
+                         shareSpeech:sharing,confirmVisible:sharing})
         sync(s,x)
-        if(on&&alive(s)&&s.mic===prev.mic&&s.permit===x.permit&&s.auto===x.auto&&!s.retries){
+        if(on&&alive(s)&&s.mic===prev.mic&&s.permit===x.permit&&s.auto===x.auto&&!s.retries&&
+           !!x.sharing===sharing){
+          s.mic.gate.reset()
           s.armed=x.permit
+          s.sharing=sharing
         }
       }
     }finally{s.configuring=false;status(s)}
@@ -562,9 +611,13 @@ window.voiceCall=(()=>{
     }
     const people=s.members.map(m=>{
       const link=s.links.get(m.id)
-      const state=m.id===s.self?'我':link?.pc.connectionState==='connected'?'已连接':link?.error?'连接中断':'连接中'
-      const muted=m.id===s.self?!s.mic:m.muted
-      return `<span class="callPerson ${muted?'':'on'}"><i></i>${esc(memberName(m.id))}${m.id===s.host?' · 主持':''} · ${state}${muted?' · 静音':''}</span>`
+      const self=m.id===s.self,muted=self?!s.mic:m.muted
+      const speaking=!muted&&m.speaking
+      const state=self?'我':link?.pc.connectionState==='connected'?'':link?.error?'连接中断':'连接中'
+      const sharing=self?s.sharing:m.sharing
+      const tags=[m.id===s.host?'主持':'',state,muted?'静音':speaking?'发言中':''].filter(Boolean)
+      return `<span class="callPerson ${muted?'':'on'}${speaking?' speaking':''}"><i></i>${esc(memberName(m.id))}
+        ${tags.length?' · '+tags.join(' · '):''}${sharing?'<span class="shareFlag">共享中</span>':''}</span>`
     }).join('')
     setHTML($('#callPeople'),s.retries?'网络不稳定，已关闭麦克风':people)
     const blocked=[...s.links.values()].some(l=>l.blocked)
@@ -581,18 +634,22 @@ window.voiceCall=(()=>{
     if(s.auto){
       const focused=s.focus&&s.armed
       const label=s.working?'正在转写…':focused?(s.floor?'播完继续听':s.pending.length||s.queue.length?'等待期间不发送新问题':s.hint||'直接提问，停顿后自动发送'):
-        s.armed?s.hint||'先说 AI 名字，再说问题':s.mic?'只通话，未转写':'开麦后可语音点名'
-      const opt=s.armed?tool('optOut',focused?'停止免点名':'停止点名','on'):s.mic&&!s.stage&&!s.loading?tool('listen','语音点名','primary'):''
+        s.armed?s.hint||(s.sharing?'停顿后自动保存，先点名再提问':'先说 AI 名字，再说问题'):s.mic?'只通话，未转写':'开麦后可语音点名'
+      const share=s.supportsSharing&&s.armed&&!s.sharing&&!focused&&!s.floor?tool('share','共享我的发言'):''
+      const opt=s.armed?share+tool('optOut',focused?'停止免点名':s.sharing?'停止转写':'停止点名','on'):
+        s.mic&&!s.stage&&!s.loading?tool('listen','语音点名','primary'):''
       const info=s.configuring?'正在设置…':opt+(s.host===s.self?tool('disable','关闭自动发言'):'')
       const count=data.people.filter(m=>m.voiceReady).length
       const waiting=[...s.queue.map(m=>esc(m.name)+' 排队中'),...s.pending.map(m=>'等待 '+esc(m.name)+' 回答')]
       hands=`<div class="callAuto">
-        <div class="callInfo"><div class="callLine"><b>${focused?'免点名 · '+esc(memberName(s.focus)):s.armed?'<i class="recordDot"></i> 正在听点名':'AI 自动发言'}</b>
-        ${focused?'<strong class="focusScope">全房间可见</strong>':`<button type="button" data-call="aliases">${count} 位可点名 ›</button>`}</div>
+        <div class="callInfo"><div class="callLine"><b>${focused?'免点名 · '+esc(memberName(s.focus)):s.sharing?'<i class="recordDot"></i> 正在共享发言':s.armed?'正在听点名':'AI 自动发言'}</b>
+        ${focused||s.sharing?'<strong class="focusScope">全房间可见</strong>':''}
+        ${focused?'':`<button type="button" data-call="aliases">${count} 位可点名 ›</button>`}</div>
         <span role="status">${esc(label)}</span></div>
         <div class="callActions">${info}</div></div>
         ${waiting.length?'<div class="callWaiting" role="status">'+waiting.join(' · ')+'</div>':''}`
     }
+    if(s.micNotice&&!s.retries&&!s.mic)hands+='<div class="callWaiting" role="status">'+esc(s.micNotice)+'</div>'
     setHTML($('#callHands'),hands)
     let caption=''
     if(s.stage==='listening')caption=`<div class="captionRow"><i class="recordDot"></i>请说话，停顿后自动转写，确认前不发布。${tool('recognize','结束转写')}${tool('discard','取消')}</div>`
@@ -628,7 +685,7 @@ window.voiceCall=(()=>{
     if(cmd==='mic')return mute(s)
     if(cmd==='resume')return resumeSound(s)
     if(cmd==='focus')return selectFocus(s)
-    if(['auto','listen','aliases'].includes(cmd))return explain(s,cmd)
+    if(['auto','listen','aliases','share'].includes(cmd))return explain(s,cmd)
     if(['enable','disable','optIn','optOut'].includes(cmd))return configure(s,cmd)
     if(cmd==='capture')return beginCaption(s)
     if(cmd==='recognize')return recognize(s)

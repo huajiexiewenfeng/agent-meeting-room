@@ -12,6 +12,37 @@ OPS = {'call_join','call_poll','call_signal','call_mute','call_caption','call_le
 OPS.update({'call_auto','call_listen','call_ask','call_talking','call_played','call_focus'})
 WAIT_FOR_AI = 150
 MAX_WAITING = 8
+CONTEXT_TURNS = 16
+CONTEXT_CHARS = 4000
+TURN_CHARS = 1200
+
+
+def meeting_context(db, rid, seq):
+    """Read a bounded prefix of this question's meeting, even after a listener ack.
+
+    first_seq is the room watermark on join or phase change. Room sequence
+    numbers never repeat. No live call id, consent token or media is persisted
+    in this index. The question is the upper bound, not the time of inbox read.
+    """
+    rows = db.all("""SELECT e.seq,e.at,e.author,e.name,e.ref,t.kind,
+                            substr(e.body,1,?) AS body
+                     FROM meeting_turns q JOIN meeting_turns t
+                       ON t.rid=q.rid AND t.first_seq=q.first_seq AND t.seq<q.seq
+                     JOIN events e ON e.rid=t.rid AND e.seq=t.seq
+                     WHERE q.rid=? AND q.seq=? AND q.kind='question'
+                     ORDER BY t.seq DESC LIMIT ?""", TURN_CHARS+1, rid, seq, CONTEXT_TURNS+1)
+    turns = []
+    remaining = CONTEXT_CHARS
+    for item in rows[:CONTEXT_TURNS]:
+        if remaining<=0:
+            break
+        limit = min(remaining, TURN_CHARS)
+        if len(item['body'])>limit:
+            item.update(body=item['body'][:limit],truncated=True)
+        remaining -= len(item['body'])
+        turns.append(item)
+    turns.reverse()
+    return dict(discussionOnly=True,turns=turns,hasEarlier=len(turns)<len(rows))
 
 
 class Calls:
@@ -30,7 +61,7 @@ class Calls:
         # Consent belongs to this call, phase, host and each individual microphone.
         c.update(auto=token() if enabled else '',pending={},queue=[],floor=None,hold=0,rev=c['rev']+1)
         for m in c['members'].values():
-            m.update(permit='',focus=0,talking=0)
+            m.update(permit='',focus=0,talking=0,sharing=False)
 
     @staticmethod
     def drop(c, mid):
@@ -70,6 +101,9 @@ class Calls:
             for mid,m in list(c['members'].items()):
                 if m['until'] <= t:
                     self.leave(rid,mid)
+                elif m['talking'] and m['talking']<=t:
+                    m['talking']=0
+                    c['rev']+=1
             if c['floor'] and c['floor']['until'] <= t:
                 c.update(floor=None,rev=c['rev']+1)
             for seq,a in list(c['pending'].items()):
@@ -93,7 +127,9 @@ class Calls:
         def status(a):
             return {k:a[k] for k in ('ref','agent','name')}
         return dict(call=c['id'],rev=c['rev'],host=Calls.host(c),first=c['first'],
-                    members=[dict(id=i,epoch=m['epoch'],muted=m['muted'],listening=bool(m['permit']))
+                    supportsSharing=True,sharing=me['sharing'],
+                    members=[dict(id=i,epoch=m['epoch'],muted=m['muted'],listening=bool(m['permit']),
+                                  sharing=m['sharing'],speaking=bool(m['talking']))
                              for i,m in c['members'].items()],
                     signals=list(me['signals'].values()),
                     auto=c['auto'],permit=me['permit'],focus=me['focus'],solo=c['solo'],
@@ -172,6 +208,7 @@ class Calls:
         uid=seat['id']
         item=text(p,'key',50)
         require(not item.startswith(('auto-','focus-')),'无效的字幕标识',400)
+        shared=False
         if automatic:
             member=c['members'][uid]
             require(c['auto'] and c['auto']==p.get('policy') and not member['muted'] and
@@ -179,13 +216,23 @@ class Calls:
             require('target' not in p,'自动点名不接受手选对象',400)
             require(num(p,'focus')==member['focus'] and (not member['focus'] or c['solo']),
                     '对话方式已改变，请重新提问',409)
+            require(p.get('shareSpeech',False) is member['sharing'],'共享设置已变更，请重新确认',409)
             db.rate(('voice-turn',uid),40)
             # Include offline and paused agents in collision detection. Never silently
             # retarget a name just because the intended listener disconnected.
             agents=db.all("""SELECT id,name,mode,listen_until FROM seats
                              WHERE rid=? AND active AND device<>''""",rid)
-            target,question=spoken.address(body,agents,member['focus'])
-            if not question:
+            target,question=spoken.address(body,agents,member['focus'],sharing=member['sharing'])
+            if target=='unaddressed' and member['sharing']:
+                # Only actual, unaddressed speech becomes a note. An ambiguous
+                # name, a failed question or a noise label must not be published.
+                # A previous speaker's answer can start while ASR is in flight.
+                # Only suppress a turn captured during playback.
+                if p.get('addressOnly') is True:
+                    return dict(skipped='playback')
+                shared=True
+                target,question=0,body
+            elif not question:
                 return dict(skipped=target)
             body=question
             item=('auto-focus-' if member['focus'] else 'auto-')+item
@@ -206,13 +253,23 @@ class Calls:
         old = db.get('SELECT seq,body,kind FROM events WHERE rid=? AND author=? AND key=?',rid,uid,key)
         if old:
             require(old['kind']=='caption' and old['body']==body,'不能替换已发送的字幕',409)
-            return dict(seq=old['seq'],repeated=True)
-        if automatic:
+            result=dict(seq=old['seq'],repeated=True)
+            if shared:
+                result['shared']=True
+            elif automatic:
+                result['target']=target
+            return result
+        if automatic and target:
             if len(c['pending'])+len(c['queue'])>=MAX_WAITING or any(
                     a['agent']==target for a in c['pending'].values()):
                 return dict(skipped='busy')
         db.rate(('caption',seat['uid']),45)
         seq = db.event(rid,body,'caption',seat,key=key)
+        kind='question' if target else 'speech' if shared else 'caption'
+        db.sql('INSERT INTO meeting_turns(rid,seq,first_seq,kind) VALUES(?,?,?,?)',
+               (rid,seq,c['first'],kind))
+        if shared:
+            return dict(seq=seq,shared=True)
         if target:
             db.sql('INSERT INTO mentions VALUES(?,?,?,?)',(rid,seq,target,label))
         if automatic:
@@ -244,6 +301,9 @@ class Calls:
 
     def next_poll(self, rid, timeout):
         c=self.live[rid]
+        speaking=[m['talking'] for m in c['members'].values() if m['talking']]
+        if speaking:
+            timeout=min(timeout,max(.02,min(speaking)-time.monotonic()))
         if c['queue'] and not c['floor']:
             return min(timeout,max(.02,self.gap(c)))
         return timeout
@@ -304,9 +364,12 @@ class Calls:
             self.policy(c,enabled)
         else:
             require(c['auto'],'主持人未开启自动发言',409)
+            share=p.get('shareSpeech',False)
+            require(type(share) is bool and (not share or (enabled and p.get('confirmVisible') is True)),
+                    '请确认本人的发言会自动转写并保存在房间',400)
             if enabled:
                 require(not me['muted'] and p.get('confirm') is True,'请先开麦并同意语音点名',400)
-            me.update(permit=token() if enabled else '',focus=0)
+            me.update(permit=token() if enabled else '',focus=0,sharing=share)
             c['rev']+=1
         return self.public(c,me)
 
@@ -341,7 +404,7 @@ class Calls:
                 self.policy(c)
             me = c['members'][mid] = dict(access=token(),session=session,epoch=secrets.token_hex(10),
                                           owner=owner,until=time.monotonic()+LEASE,muted=True,signals={},
-                                          permit='',focus=0,talking=0,talk_seq=0,handsFree=hands_free)
+                                          permit='',focus=0,talking=0,talk_seq=0,handsFree=hands_free,sharing=False)
             c['solo']=token() if c['discussion'] and len(c['members'])==1 else ''
             c['rev']+=1
             return dict(self.public(c,me),access=me['access'])
@@ -373,7 +436,11 @@ class Calls:
             if (c['auto'] and c['auto']==p.get('policy') and not me['muted']
                     and num(p,'serial')>me['talk_seq']):
                 db.rate(('talking',mid),120)
-                me.update(talk_seq=p['serial'],talking=time.monotonic()+(3 if p['talking'] else .45))
+                if bool(me['talking'])!=p['talking']:
+                    c['rev']+=1
+                me.update(talk_seq=p['serial'],talking=time.monotonic()+3 if p['talking'] else 0)
+                if not p['talking']:
+                    c['hold']=max(c['hold'],time.monotonic()+.45)
             return {}
         if op=='call_played':
             f=c['floor']
@@ -406,6 +473,6 @@ class Calls:
         if me['muted']!=p['muted']:
             me['muted']=p['muted']
             if me['muted']:
-                me.update(permit='',focus=0,talking=0)
+                me.update(permit='',focus=0,talking=0,sharing=False)
             c['rev']+=1
         return {}

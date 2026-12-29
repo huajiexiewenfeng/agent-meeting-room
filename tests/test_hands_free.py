@@ -23,6 +23,8 @@ class SpokenNames(unittest.TestCase):
             ('服务端manager日程功能现在的开发进度怎么样？',12,'日程功能现在的开发进度怎么样？'),
             ('请问服务端经理目前的开发进度怎么样？',12,'目前的开发进度怎么样？'),
             ('你好，项目助手，下一步怎么安排？',27,'下一步怎么安排？'),
+            ('项目助手，刚才说的方案里，什么时候交付？',27,'刚才说的方案里，什么时候交付？'),
+            ('项目助手刚才说的展会在哪里举办？',27,'刚才说的展会在哪里举办？'),
             ('视频流助手，A 组和 B 组差了 9 条吗？',3,'A 组和 B 组差了 9 条吗？'),
             ('S V C 助手：今天有几条？',34,'今天有几条？'),
             ('３号助手，请介绍一下。',3,'请介绍一下。'),
@@ -30,8 +32,26 @@ class SpokenNames(unittest.TestCase):
             ('二十七号助手，完成了吗？',27,'完成了吗？')]:
             self.assertEqual((mid,question),spoken.address(raw,self.agents))
 
+    def test_one_direct_addressee_can_reference_another_agents_prior_answer(self):
+        participants=[dict(id=27,name='项目助手'),dict(id=3,name='资料-助手'),dict(id=12,name='行程 Manager')]
+        for text in ['结合资料助手的回答，怎么安排？',
+                     '请参考行程经理刚才说的时间，建议什么时候出发？',
+                     '根据十二号助手的建议，怎么做？',
+                     '刚才资料助手提到的数据，是否可信？']:
+            self.assertEqual((27,text),spoken.address('项目助手，'+text,participants))
+        for text in ['项目助手，结合资料助手的回答，资料助手再答一下。',
+                     '项目助手，参考资料助手的回答，十二号助手呢？',
+                     '项目助手，刚才资料助手也要你回答。',
+                     '项目助手，结合资料助手一起回答。',
+                     '项目助手，结合资料助手的回答，请你们分别答复。']:
+            self.assertEqual('ambiguous',spoken.address(text,participants,sharing=True)[0])
+        twins=participants+[dict(id=23,name='资料-助手')]
+        self.assertEqual('ambiguous',spoken.address('项目助手，结合资料助手的回答，怎么安排？',twins)[0])
+
     def test_conservative_no_fuzzy_or_multiple_targets(self):
         for raw in ['这个问题让项目助手回答','视频留助手，可以吗？','服务端 Manager 说过这个。',
+                    '项目助手刚才说周三出发。','项目助手刚才说的展会在杭州。','项目助手刚才说了什么？',
+                    '资料里提到项目助手，刚才说的展会在哪里举办？','项目助手刚才说的是什么？',
                     '所有人，请回答','项目助手，@所有人','项目助手，问下视频流助手。',
                     '项目助手和服务端经理呢？','一号助手，进度怎么样？','项目助手，谢谢。','项目助手']:
             self.assertIsNone(spoken.address(raw,self.agents)[1],raw)
@@ -264,6 +284,9 @@ class HandsFree(unittest.TestCase):
         self.assertEqual([q1,q2],[q['ref'] for q in x['queue']])
         self.ask(self.me,'call_talking',**self.a,policy=self.policy,serial=3,talking=False)
         self.ask(self.me,'call_talking',**self.a,policy=self.policy,serial=2,talking=True)
+        # Listeners see the speaker stop before the end of the hand-off gap.
+        x=self.ask(self.peer,'call_poll',rev=x['rev'],**self.b)
+        self.assertFalse(x['members'][0]['speaking'])
         with ThreadPoolExecutor(1) as pool:
             new=pool.submit(self.ask,self.peer,'call_poll',rev=x['rev'],**self.b).result(timeout=2)
         self.assertEqual(one,new['floor']['id'])

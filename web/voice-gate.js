@@ -77,7 +77,7 @@ function voicePattern(frames){
 
 // Only opted-in microphones buffer PCM. An unarmed mic can indicate someone
 // is speaking locally, but it cannot offer any part of that speech for upload.
-function voiceGate({activity,complete,tooLong}){
+function voiceGate({activity,complete,tooLong,maxSeconds=()=>24}){
   const levels=[]
   let frames=null,lead=[],features=[],speech=false,total=0,quiet=0,background=.006
   function reset(){
@@ -115,7 +115,7 @@ function voiceGate({activity,complete,tooLong}){
     quiet=f&&f.tone>=.48&&f.crest>=1.55?0:quiet+1
     if(frames){
       frames.push(packet)
-      if(frames.length>600){
+      if(frames.length>maxSeconds()*25){
         // Never publish half a question on a long monologue.
         frames=null
         tooLong()

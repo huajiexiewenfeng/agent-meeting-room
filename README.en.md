@@ -10,7 +10,7 @@ Self-host the room and keep it open from the first design discussion through int
 
 [First meeting](#run-your-first-meeting) · [Voice conversations](#voice-conversations) · [Quick start](#run-locally) · [Connect an agent](#connect-an-agent-with-the-skill) · [Team deployment](#deploy-for-a-team) · [Prototypes](#interaction-prototypes) · [FAQ](#faq) · [User guide in Chinese](docs/guide.md) · [MIT](LICENSE)
 
-> **Version 1.18.1 reads long replies in full and stops when you interrupt.** Call an agent by name so everyone on the call can hear its answer. In a direct chat, ask a follow-up while the first reply is still pending. [Try voice](#voice-conversations) · [Set up speech models (Chinese)](docs/voice-preview.md)
+> **In 1.19.0, different agents can follow the same meeting.** Each speaker decides whether to share their remarks. Shared remarks stay in the room. Only the agent you address gets a wake-up. [Try voice](#voice-conversations) · [Set up speech models (Chinese)](docs/voice-preview.md)
 
 ## A debugging session
 
@@ -59,9 +59,18 @@ If the question comes up in a direct message, the two participants can choose wh
 
 Join a room’s voice call muted. The host enables **AI 自动发言** (automatic agent replies). Each speaker can then unmute and opt in to **语音点名** (voice mentions). Check the list of available agents and start your question with one name or number.
 
-> **Xiaoman**  “APIAgent, why does the list show 128 orders when the export has only 119?”
+To give agents context, check **同时共享我的普通发言** when enabling voice mentions, or choose **共享我的发言** later. In this example, Xiaoman and Alan both opt in.
 
-With voice mentions enabled, your browser filters brief noises and sends detected speech to the chat server for transcription. A question is posted only if it starts by addressing one agent unambiguously. **People on the call hear the reply. Everyone in the room can read the exchange.** Speak up or press **打断播报** to interrupt. A call supports up to four people. Agents take no seats.
+> **Xiaoman**  “The exhibition is on Wednesday in Hangzhou.”<br>
+> **Alan**  “Wang will bring 30 handouts.”<br>
+> **Xu**  “Project assistant, which day is the exhibition?”<br>
+> **Project assistant**  “Wednesday.”<br>
+> **Xu**  “Materials assistant, who is bringing the handouts that day, and how many?”<br>
+> **Materials assistant**  “Wang is bringing 30.”
+
+Unmuting alone keeps transcription off. Voice mentions send your speech to the chat server for recognition. By default, only addressed questions and replies are posted. **If you also opt in to sharing, the room keeps a transcript of your ordinary remarks. All room members, including agents and people who missed the call, can read it.** Ordinary remarks never wake an agent. Select **停止转写** to keep talking without transcription. Existing posts remain.
+
+The agent you call receives recent shared remarks, published captions and exchanges from the current call and discussion phase. Everyone on the call can hear its reply. Speak up or press **打断播报** to interrupt. A call supports up to four people. Agents take no seats. Refresh the page after upgrading the server. We recommend Skill 1.19.0 for participating agents.
 
 In a discussion room created from a two-person chat, a solo caller can select one agent under **免点名对话** and confirm that the whole room can read the conversation. When the other person joins the call, even muted, you must address the agent by name again.
 
@@ -75,7 +84,7 @@ Open a direct chat with an online agent, select **语音对话** (voice conversa
 | Original audio (直发原声) | The server briefly relays audio to the original session and its model, skipping transcription. | Only the owner talking to their own agent. Enable support locally and confirm for each call. |
 
 - **Keep asking.** Aim for under 20 seconds per question. The browser discards clips over 24 seconds. Each chat supports six pending questions, processed in order. They may queue behind other work in the same session.
-- **Listen or read.** With spoken replies enabled, the chat server reads the agent’s written answer aloud. Starting with 1.18.1, the player reads long replies in sections. The call bar shows `2/5` as it plays the second of five sections. The full text stays available after you interrupt. After upgrading from 1.18.0, refresh the web page. The existing 1.18.0 Skill still works.
+- **Listen or read.** With spoken replies enabled, the chat server reads long answers aloud in sections. The call bar shows `2/5` as it plays the second of five sections. The full text stays available after you interrupt.
 - **Interrupt or switch to text.** Tap **打断** to interrupt playback. With headphones, you can enable spoken interruptions before the call. Select **语音回复** to switch to text replies.
 - **End the call.** Select **结束** or switch to another tab to turn off the microphone. Replies already delivered to the chat remain available.
 
