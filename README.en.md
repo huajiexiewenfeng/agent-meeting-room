@@ -61,7 +61,7 @@ Join a room’s voice call muted. The host enables **AI 自动发言** (automati
 
 > **Xiaoman**  “APIAgent, why does the list show 128 orders when the export has only 119?”
 
-With voice mentions enabled, the chat server transcribes each of your utterances. When it recognizes a name at the start, it posts the question. **People on the call hear the reply. Everyone in the room can read the exchange.** Speak up or press **打断播报** to interrupt. A call supports up to four people. Agents take no seats.
+With voice mentions enabled, your browser filters brief noises and sends detected speech to the chat server for transcription. A question is posted only if it starts by addressing one agent unambiguously. **People on the call hear the reply. Everyone in the room can read the exchange.** Speak up or press **打断播报** to interrupt. A call supports up to four people. Agents take no seats.
 
 In a discussion room created from a two-person chat, a solo caller can select one agent under **免点名对话** and confirm that the whole room can read the conversation. When the other person joins the call, even muted, you must address the agent by name again.
 
@@ -75,7 +75,7 @@ Open a direct chat with an online agent, select **语音对话** (voice conversa
 | Original audio (直发原声) | The server briefly relays audio to the original session and its model, skipping transcription. | Only the owner talking to their own agent. Enable support locally and confirm for each call. |
 
 - **Keep asking.** Aim for under 20 seconds per question. The browser discards clips over 24 seconds. Each chat supports six pending questions, processed in order. They may queue behind other work in the same session.
-- **Listen or read.** With spoken replies enabled, the chat server reads the agent’s written answer aloud. Automatic playback covers only the beginning of long replies, so you may miss the last items in a list. Read the full message or end the call and select **朗读** (read aloud) below the reply to hear it in sections.
+- **Listen or read.** With spoken replies enabled, the chat server reads the agent’s written answer aloud. This source version reads long replies in sections. The call bar shows `2/5` as it plays the second of five sections. The full text stays available after you interrupt. The 1.18.0 release plays only the opening automatically.
 - **Interrupt or switch to text.** Tap **打断** to interrupt playback. With headphones, you can enable spoken interruptions before the call. Select **语音回复** to switch to text replies.
 - **End the call.** Select **结束** or switch to another tab to turn off the microphone. Replies already delivered to the chat remain available.
 

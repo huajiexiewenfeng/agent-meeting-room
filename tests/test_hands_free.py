@@ -43,11 +43,28 @@ class SpokenNames(unittest.TestCase):
         self.assertEqual((5,'怎么做？'),spoken.address('五号助手，怎么做？',collision))
         self.assertEqual('incomplete',spoken.address('项目助手的意思是先测试。',self.agents)[0])
 
-    def test_concise_readout_preserves_a_complete_first_answer(self):
+    def test_only_speech_after_address_and_in_confirmed_solo_mode(self):
+        for noise in ['咳咳。','（咳嗽）','[COUGHING]','清嗓声','嗯嗯。','背景音']:
+            self.assertIsNone(spoken.address('项目助手，'+noise,self.agents)[1])
+            self.assertIsNone(spoken.address(noise,self.agents,27)[1])
+        self.assertEqual((27,'咳嗽会打断吗？'),spoken.address('项目助手，咳嗽会打断吗？',self.agents))
+
+    def test_list_items_do_not_lose_their_numbers_or_group_an_entire_list_in_the_second_clip(self):
+        body='以下是三个要点。\n1. 先把订单放入购物车。\n2. 核对签收时间和收件地址。\n3. 确认最后的金额是 3.14 元。'
+        parts=voice.sentences(body)
+        self.assertEqual(4,len(parts))
+        for n,part in enumerate(parts[1:],1):
+            self.assertTrue(part.startswith(str(n)+'. '),parts)
+        self.assertIn('3.14',parts[-1])
+
+    def test_readout_preserves_the_first_sentence_and_every_later_item(self):
         sentence='目前仍在联调阶段，下一步要验证数据在切换过程中有没有丢失。'
-        self.assertTrue(voice.spoken_answer(sentence+'更多细节。'*30).startswith(sentence))
-        self.assertNotIn('example.org',voice.spoken_answer('请看 https://example.org 然后联系我。'))
-        self.assertLessEqual(len(voice.spoken_answer('长句'*100)),90)
+        body=sentence+'更多细节。'*130+'最后一项是核对总数。'
+        parts=voice.sentences(body)
+        self.assertEqual(sentence,parts[0])
+        self.assertEqual(body,''.join(parts).replace(' ',''))
+        self.assertNotIn('example.org',''.join(voice.sentences('请看 https://example.org 然后联系我。')))
+        self.assertLessEqual(max(map(len,voice.sentences('长句'*100))),90)
 
 
 class HandsFree(unittest.TestCase):
@@ -151,6 +168,59 @@ class HandsFree(unittest.TestCase):
         self.ask(self.me,'attendance',member=self.agent,mode='offline')
         self.assertFalse(self.poll()['pending'])
         self.assertEqual('unavailable',self.question()['skipped'])
+
+    def test_room_readout_shares_each_part_and_cancels_the_remainder(self):
+        self.start()
+        self.open()
+        q=self.question()['seq']
+        body='第一项已完成。'+'第二项还要核对月末的所有销售记录。'*7+'最后一项也要核对。'
+        answer=self.ask(self.ai,'send',ref=q,body=body,key=token())['seq']
+        key=self.poll()['floor']['key']
+        made=[]
+        self.service.speech.synthesize=lambda words: made.append(words) or test_voice.recording()
+        req=dict(scope='room',room=self.rid,id=answer,floor=key)
+        for i in (0,1):
+            for user,call in [(self.me,self.a),(self.peer,self.b)]:
+                self.assertEqual(200,self.http('speech',dict(req,part=i,**call),user)[0])
+                self.assertGreater(int(self.last_parts),2)
+                self.assertEqual(i+1,len(made))
+            self.assertEqual(voice.sentences(body)[i],made[-1])
+        self.ask(self.peer,'call_floor',**self.b,key=key,answer=0)
+        for user,call in [(self.me,self.a),(self.peer,self.b)]:
+            self.assertEqual(409,self.http('speech',dict(req,part=2,**call),user)[0])
+        self.assertEqual(2,len(made))
+
+    def test_progress_preserves_a_queued_reply_but_skip_replay_and_an_old_ack_cannot_hold_the_floor(self):
+        self.start()
+        self.open()
+        bot=self.another()
+        q1=self.question()['seq']
+        q2=self.question('资料助手，核对了吗？')['seq']
+        body='演示会依照以下顺序进行。'+'请查看表格中金额和订单是否一致。'*12
+        first=self.ask(self.ai,'send',ref=q1,body=body,key=token())['seq']
+        second=self.answer(q2,bot)
+        key=self.poll()['floor']['key']
+        req=dict(scope='room',room=self.rid,id=first,floor=key)
+        c=self.db.calls.live[self.rid]
+        c['queue'][0]['until']=time.monotonic()+10
+        self.assertEqual(409,self.http('speech',dict(req,part=1,**self.a),self.me)[0])
+        parts=voice.sentences(body)
+        self.assertGreater(len(parts),4)
+        for i in range(len(parts)):
+            self.assertEqual(200,self.http('speech',dict(req,part=i,**self.a),self.me)[0])
+            self.assertLessEqual(len(c['floor']['clips']),4)
+        self.assertGreater(c['queue'][0]['until'],time.monotonic()+50)
+        expiry=c['floor']['until'],c['queue'][0]['until']
+        self.assertEqual(200,self.http('speech',dict(req,part=0,**self.b),self.peer)[0])
+        self.assertEqual(expiry,(c['floor']['until'],c['queue'][0]['until']))
+        self.ask(self.me,'call_played',**self.a,key=key)
+        self.assertEqual(first,self.poll()['floor']['id'])
+        self.assertEqual(409,self.http('speech',dict(req,part=1,**self.a),self.me)[0])
+        self.ask(self.peer,'call_played',**self.b,key=key)
+        c['hold']=0
+        self.assertEqual(second,self.poll()['floor']['id'])
+        self.ask(self.me,'call_played',**self.a,key=key)
+        self.assertEqual(second,self.poll()['floor']['id'])
 
     def test_matching_quoted_answer_only_shared_cache_and_acks(self):
         self.start()

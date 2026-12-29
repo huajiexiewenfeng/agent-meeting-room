@@ -46,7 +46,7 @@ class Calls:
             c['queue']=[a for a in c['queue'] if a['asker']!=mid]
             floor=c['floor']
             if floor:
-                if floor.get('auto') and floor['asker']!=mid:
+                if floor.get('asker')!=mid:
                     floor['listeners'].discard(mid)
                     if not floor['listeners']:
                         c['floor']=None
@@ -88,7 +88,7 @@ class Calls:
     @staticmethod
     def public(c, me):
         floor = c['floor']
-        if floor and floor.get('auto') and me['epoch'] not in floor['audience']:
+        if floor and me['epoch'] not in floor['audience']:
             floor=None
         def status(a):
             return {k:a[k] for k in ('ref','agent','name')}
@@ -104,7 +104,7 @@ class Calls:
                                name=floor.get('name','')) if floor else None,
                     round=c['round'],revision=c['revision'])
 
-    def playback(self,db,uid,p,session):
+    def playback(self,db,uid,p,session,*,ready=None):
         self.prune()
         rid=text(p,'room',32)
         c=self.live.get(rid)
@@ -116,11 +116,32 @@ class Calls:
         floor=c['floor']
         require(m and m['session']==session and m['access']==p.get('access') and floor and
                 floor['key']==p.get('floor') and floor['id']==num(p,'id') and p.get('scope')=='room'
-                and not num(p,'part'),'播报已停止或已过期',409)
-        if floor.get('auto'):
-            require(m['epoch'] in floor['audience'] and seat['id'] in floor['listeners'],
-                    '这段发言已结束',409)
+                and num(p,'part')<=floor['nextPart'],'播报已停止或已过期',409)
+        require(m['epoch'] in floor['audience'] and seat['id'] in floor['listeners'],
+                '这段发言已结束',409)
+        if ready is not None:
+            self.part_ready(c,floor,num(p,'part'),ready)
         return floor
+
+    @staticmethod
+    def give_floor(c, answer):
+        answer.update(key=token(),until=time.monotonic()+40,nextPart=0,
+                      audience={m['epoch'] for m in c['members'].values()},listeners=set(c['members']))
+        c.update(floor=answer,rev=c['rev']+1)
+
+    @staticmethod
+    def part_ready(c,floor,index,count):
+        # Only forward progress extends the lease. Replaying the same part or a
+        # late synthesis after interruption cannot hold the room indefinitely.
+        if index==floor['nextPart']:
+            floor['nextPart']+=1
+            if count>1:
+                t=time.monotonic()
+                floor['until']=t+90
+                # Don't discard other answers while an earlier one is still
+                # playing normally. Waiting for an AI to answer is unchanged.
+                for queued in c['queue']:
+                    queued['until']=t+60
 
     @staticmethod
     def signal(db, p, c, mid, me):
@@ -244,9 +265,8 @@ class Calls:
                 c.update(floor=None,rev=c['rev']+1)
         if not c['floor'] and c['queue'] and Calls.gap(c)<=0:
             a=c['queue'].pop(0)
-            a.update(auto=True,key=token(),until=time.monotonic()+40,
-                     audience={m['epoch'] for m in c['members'].values()},listeners=set(c['members']))
-            c.update(floor=a,rev=c['rev']+1)
+            a['auto']=True
+            Calls.give_floor(c,a)
 
     def focus(self,db,rid,p,c,me,ro):
         # A fresh solo nonce is issued on every transition to one caller. Even
@@ -357,7 +377,7 @@ class Calls:
             return {}
         if op=='call_played':
             f=c['floor']
-            if f and f.get('auto') and f['key']==p.get('key'):
+            if f and f['key']==p.get('key'):
                 f['listeners'].discard(mid)
                 if not f['listeners']:
                     c.update(floor=None,hold=time.monotonic()+.45,rev=c['rev']+1)
@@ -380,7 +400,7 @@ class Calls:
                 AND q.key LIKE ?""",rid,seq,c['first'],'caption-'+c['id']+'-%'),
                 '只能播报本次通话、本阶段点名的 AI 对应答复',409)
             db.rate(('floor',mid),15)
-            c.update(floor=dict(id=seq,key=token(),until=time.monotonic()+40),rev=c['rev']+1)
+            self.give_floor(c,dict(id=seq))
             return {}
         require(op=='call_mute' and type(p.get('muted')) is bool,'通话请求无效',400)
         if me['muted']!=p['muted']:

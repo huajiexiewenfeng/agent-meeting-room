@@ -1,6 +1,7 @@
 // Simulated UI, production voice gate and controller. No accounts or microphone.
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {packet,energy} from './voice-samples.mjs'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 const script=['voice-gate','direct-voice'].map(name=>
@@ -27,7 +28,7 @@ async function fixture({native=false,barge=false,guest=false,aloud=true}={}){
     ready:Promise.resolve(),caps:{asr:true,tts:true},canRecord:()=>true,icon:()=>'',blockFiles:()=>false,
     microphone:async()=>({getAudioTracks:()=>[track]}),
     sample:async(ctx,stream,onFrame)=>{frame=onFrame;return {close(){frame=null}}},
-    energy:packet=>packet,resample:async chunks=>({length:chunks.length}),
+    energy,resample:async chunks=>({length:chunks.length}),
     transcribe(wave,signal){asrSignal=signal;return asr.promise},
     sendAudio:async(wav,meta,signal)=>{raw.push({wav,meta,signal});return {id:22+raw.length,lane:'voice'}},
     playFloor(req,ready){if(!ready())return;played.push(req);return (played.length===1?tts:next).promise},
@@ -55,7 +56,7 @@ async function fixture({native=false,barge=false,guest=false,aloud=true}={}){
     releaseCount:()=>released,signal:()=>asrSignal,stopped:()=>stopped,
     hide(){doc.hidden=true;events.visibilitychange()},
     revoke(){valid=false;ctrl.observe([])},
-    speak(){for(let n=0;n<40;n++)frame(n<15 ? .05 : .001,48000)},
+    speak(kind='speech'){for(let n=0;n<40;n++)frame(packet(n,n<15?kind:'quiet'),48000)},
     click(talk){events.click({target:{closest:()=>({dataset:{talk}})}})}}
 }
 test('leaving and revocation discard every queued sentence even when ASR returns late',async()=>{
@@ -153,6 +154,21 @@ test('text mode skips audio, including answers that arrive in the background',as
   assert.equal(r.track.enabled,true)
   r.ctrl.stop()
 })
+test('bursts never reach the transcriber, native adapter or a busy conversation',async()=>{
+  for(const native of [true,false]){
+    const r=await fixture({native,barge:true})
+    r.speak('burst');r.speak('noise');await settle()
+    assert.equal(r.signal(),undefined)
+    assert.equal(r.calls.length+r.raw.length,0)
+    await r.ctrl.sendText('请说下一项','typed')
+    r.ctrl.observe(r.reply(23));await settle()
+    const before=r.stopped()
+    r.speak('burst');await settle()
+    assert.equal(r.stopped(),before)
+    assert.equal(r.calls.length+r.raw.length,1)
+    r.ctrl.stop()
+  }
+})
 test('headphone barge-in stops speech and delivers the new sentence once',async()=>{
   const r=await fixture({barge:true})
   await r.ctrl.sendText('问题','x')
@@ -208,4 +224,13 @@ test('failed and delayed answers cannot cross conversations or be played twice',
   r.tts.resolve();await settle()
   assert.equal(r.releaseCount(),1)
   assert.equal(r.ctrl.active(),false)
+})
+
+test('an ASR cough label cannot wake the original conversation or suppress typed questions',async()=>{
+  const r=await fixture()
+  r.speak();await settle()
+  r.asr.resolve('[咳嗽声]');await settle()
+  assert.equal(r.calls.length,0)
+  await r.ctrl.sendText('咳嗽声','typed')
+  assert.equal(r.calls.length,1)
 })

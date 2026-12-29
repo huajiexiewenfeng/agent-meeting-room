@@ -54,48 +54,40 @@ def answer(db, uid, req):
 
 def sentences(body):
     # Keep the first audible sentence short. Do not read out code blocks or URLs.
-    body = re.sub(r'\x60{3}[\s\S]*?(?:\x60{3}|$)|https?://\S+', '（详见文字）', body)
+    body = re.sub(r'\x60{3}[\s\S]*?(?:\x60{3}|$)|https?://[^\s。，？！；、]+', '（详见文字）', body, flags=re.I)
     body = re.sub(r'[\x60#*_>|~]', ' ', body)
     body = re.sub(r'[ \t]+', ' ', body).strip()
-    if len(body) > 600:
-        body = body[:600] + '。其余请看文字。'
     parts = []
-    for piece in re.findall(r'.{1,80}?(?:[。？！?!；\n]+|$)|.{1,80}', body):
-        piece = piece.strip()
-        if not re.search(r'\w', piece):
+    # Split at natural pauses. Keep a list number with its text (and decimals
+    # intact), so the next numbered point isn't read before a synthesis gap.
+    for sentence in re.split(r'(?<=[。？！?!；;])|\n+|(?<=\.)[ \t]+', body):
+        sentence = sentence.strip()
+        if not re.search(r'\w', sentence):
             continue
-        # Give the first sentence its own audio as soon as it can stand alone.
-        # Long introductions can start at a natural pause. Subsequent chunks
-        # are prefetched while the first one plays.
-        if not parts and len(piece)>32:
-            pause=re.search(r'[，,、]',piece[9:32])
-            if pause:
-                boundary=9+pause.end()
-                parts.append(piece[:boundary])
-                piece=piece[boundary:].strip()
-        if parts and (len(parts)>1 or len(parts[0])<7) and len(parts[-1])+len(piece)<52:
-            parts[-1] += ' ' + piece
-        else:
-            parts.append(piece)
+        if parts and re.fullmatch(r'[0-9]{1,5}\.', parts[-1]):
+            sentence = parts.pop() + ' ' + sentence
+        numbered = re.match(r'(?:\d+[.、）)]|[一二三四五六七八九十]+、)', sentence)
+        # Bound each request rather than truncating the answer. Keep an early
+        # comma as the first break. Subsequent clips can be generated ahead.
+        while sentence:
+            end = len(sentence)
+            if end > 32:
+                pause = re.search(r'[，,、]', sentence[9:32])
+                if pause:
+                    end = 9 + pause.end()
+                elif end > 72:
+                    end = max(40, sentence.rfind(' ', 40, 72))
+            piece = sentence[:end].strip()
+            sentence = sentence[end:].strip()
+            if not re.search(r'\w', piece):
+                continue
+            if (parts and not numbered and (len(parts)>1 or len(parts[0])<7)
+                    and len(parts[-1])+len(piece)<32):
+                parts[-1] += ' ' + piece
+            else:
+                parts.append(piece)
     require(parts, '这条消息没有可朗读的文字', 400)
     return parts
-
-
-def spoken_answer(body):
-    """Give the meeting a short complete answer. Long details stay in the chat."""
-    phrases=sentences(body)
-    # Personal listening can split at a comma. Avoid leaving the whole room
-    # hanging on that comma when we have the rest of the sentence.
-    text=' '.join(phrases)
-    if len(text)<=74:
-        return text
-    first=text[:74]
-    stop=max(first.rfind(mark) for mark in '。！？!?')
-    if stop>=6:
-        return first[:stop+1]
-    pause=max(first.rfind(mark) for mark in '，,；;、 ')
-    first=first[:pause] if pause>=12 else first
-    return first.rstrip('，,；;。 ')+'。详情请看文字。'
 
 
 class Speech:
@@ -126,16 +118,21 @@ class Speech:
         finally:
             self.asr_lock.release()
 
-    def speak(self, words, floor=None):
+    def speak(self, words, floor=None, part=0):
         require(self.synthesize, '此服务器未启用语音合成', 503)
         require(self.tts_lock.acquire(timeout=12 if floor is not None else 3), '朗读繁忙，请稍后重试', 429)
         try:
             if floor is None:
                 return self.synthesize(words)
-            # Share a single synthesized clip only for the lifetime of this grant.
-            if 'audio' not in floor:
-                floor['audio'] = self.synthesize(words)
-            return floor['audio']
+            # One shared, bounded window per speaking turn, including the next
+            # prefetched clip. A slow listener may request an evicted clip again.
+            clips = floor.setdefault('clips', {})
+            if part not in clips:
+                audio = self.synthesize(words)
+                if len(clips) >= 4:
+                    del clips[next(iter(clips))]
+                clips[part] = audio
+            return clips[part]
         except Exception:
             raise Problem('朗读暂不可用，请查看文字回答', 503) from None
         finally:

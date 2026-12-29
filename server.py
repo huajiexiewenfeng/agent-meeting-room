@@ -180,18 +180,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with db.cv,db.db:
                     body=voice.answer(db,uid,p)
                     grant=db.calls.playback(db,uid,p,digest(raw)) if 'floor' in p else None
-                brief=(grant and grant.get('auto')) or (p.get('scope')=='dm' and 'question' in p)
-                parts=[voice.spoken_answer(body)] if brief else voice.sentences(body)
+                parts=voice.sentences(body)
                 i=voice.num(p,'part')
                 require(i<len(parts),'语音片段不存在',404)
-                result=self.server.speech.speak(parts[i],grant)
+                result=self.server.speech.speak(parts[i],grant,i)
             # Inference does not hold the chat lock. Recheck after a logout or departure.
             with db.cv,db.db:
                 require(db.auth(raw,False)['uid']==uid)
                 if not asr:
                     require(voice.answer(db,uid,p)==body)
                     if grant is not None:
-                        require(db.calls.playback(db,uid,p,digest(raw)) is grant)
+                        require(db.calls.playback(db,uid,p,digest(raw),ready=len(parts)) is grant)
             if asr:self.deliver(result)
             else:self.deliver(result,voice.MIME,parts=len(parts))
         finally:

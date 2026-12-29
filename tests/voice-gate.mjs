@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import {packet,energy} from './voice-samples.mjs'
 import { runInNewContext } from 'node:vm'
 
 const source=readFileSync(new URL('../web/voice-gate.js',import.meta.url),'utf8')
@@ -11,11 +12,14 @@ function scenario(){
   let lengthWarnings=0,n=0
   const gate=voiceGate({
     activity:value=>speech.push(value),
-    complete:(data,rate)=>{assert.equal(rate,48000);turns.push(Array.from(data))},
+    complete:(data,rate)=>{assert.equal(rate,48000);turns.push(Array.from(data,p=>p.index))},
     tooLong:()=>lengthWarnings++
   })
   function frames(count,voiced=true,permit=true){
-    while(count--)gate.push(n++,48000,voiced ? .05 : .001,permit)
+    while(count--){
+      const frame=packet(n++,voiced?'speech':'quiet')
+      gate.push(frame,48000,energy(frame),permit)
+    }
   }
   return {frames,reset:gate.reset,turns,speech,warnings:()=>lengthWarnings}
 }
@@ -61,4 +65,65 @@ test('hold the floor, discard an overlong utterance and resume on the next one',
   s.frames(8);s.frames(21,false)
   assert.equal(s.turns.length,1)
   assert.ok(s.turns[0][0]>720)
+})
+test('bursts, keyboard clicks, continuous fan noise and stationary tones cannot send or interrupt',()=>{
+  for(const rate of [16000,44100,48000]){
+    for(const kind of ['noise','burst','click','hum']){
+      const events=[]
+      const g=voiceGate({activity:value=>events.push(value),complete:()=>events.push('turn'),tooLong:()=>events.push('limit')})
+      function feed(n,type,barge=false){
+        for(let i=0;i<n;i++){
+          const x=packet(i,type,rate)
+          g.push(x,rate,energy(x),true,barge)
+        }
+      }
+      feed(15,kind,true);feed(25,'quiet')
+      feed(100,kind);feed(25,'quiet')
+      feed(3,'speech');feed(26,'quiet')
+      assert.deepEqual(events,[],kind+' '+rate)
+      feed(15,'speech');feed(24,'quiet')
+      assert.deepEqual(events,[true,false,'turn'])
+    }
+  }
+})
+
+test('steady background after a question cannot monopolize the channel',()=>{
+  for(const background of ['hum','noise','click']){
+    const events=[]
+    const g=voiceGate({activity:yes=>events.push(yes),complete:()=>events.push('turn'),tooLong:()=>events.push('timeout')})
+    for(let i=0;i<55;i++){
+      const p=packet(i,i<13?'speech':background)
+      g.push(p,48000,energy(p),true)
+    }
+    assert.deepEqual(events,[true,false,'turn'],background)
+  }
+})
+
+test('ignore only isolated ASR noise labels, not a question mentioning a cough',()=>{
+  const filter=runInNewContext(source+'\nvoiceTranscript')
+  for(const text of ['[咳嗽声]','清嗓子',' [COUGHING] ','（噪音）','…','嗯，呃。',null])assert.equal(filter(text),false)
+  for(const text of ['请继续。','咳嗽为什么会发送？','背景音会影响识别吗？','好'])assert.equal(filter(text),true)
+})
+
+test('steady loud background must not join separate short bursts into a spoken turn',()=>{
+  for(const rate of [16000,44100,48000]){
+    for(const playback of [false,true]){
+      const events=[]
+      const g=voiceGate({activity:yes=>events.push(yes),complete:()=>events.push('turn'),tooLong:()=>events.push('timeout')})
+      let i=0
+      function push(count,tone){
+        for(let n=0;n<count;n++){
+          const p=packet(i++,'quiet',rate)
+          const v=tone?packet(i,'speech',rate):null
+          for(let j=0;j<p.length;j++)p[j]=p[j]*26+(v?v[j]:0)
+          g.push(p,rate,energy(p),true,playback)
+        }
+      }
+      push(30,false)
+      push(2,true);push(4,false);push(2,true);push(25,false)
+      assert.deepEqual(events,[])
+      push(18,true);push(27,false)
+      assert.deepEqual(events,[true,false,'turn'])
+    }
+  }
 })

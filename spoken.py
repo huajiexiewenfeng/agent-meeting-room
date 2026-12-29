@@ -4,6 +4,10 @@ import unicodedata
 
 _NUMBERED=re.compile(r'([0-9零〇一二两三四五六七八九十百]+)号助手')
 
+_NON_SPEECH=re.compile(
+    r'[嗯呃唔啊额咳哼]+|咳嗽声?|清嗓(?:子|声)?|噪音|背景音|杂音|静音|无语音|'
+    r'cough(?:ing|s)?|throatclearing|noise|silence|music|sneeze')
+
 # ASR may concatenate Chinese and English, insert spaces, or omit punctuation.
 # Retain offsets so the question itself (case, numbers and punctuation) stays intact.
 def _compact(raw):
@@ -68,6 +72,8 @@ def address(raw,agents,focus=0):
     if focus and any(target!=focus for _,_,target in matches):
         return 'ambiguous',None
     if not initial:
+        if _NON_SPEECH.fullmatch(spoken):
+            return 'incomplete',None
         if focus and len(spoken)>=2 and any(a['id']==focus for a in agents):
             return focus,raw
         return 'unaddressed',None
@@ -78,7 +84,7 @@ def address(raw,agents,focus=0):
     if not any(a['id']==target for a in agents):
         return 'unavailable',None
     rest=spoken[end:]
-    if (len(rest)<2 or rest in {'谢谢','谢谢了','好的','收到','明白','了解','你好','再见','辛苦了'}
+    if (len(rest)<2 or _NON_SPEECH.fullmatch(rest) or rest in {'谢谢','谢谢了','好的','收到','明白','了解','你好','再见','辛苦了'}
             or rest.startswith(('说过','说了','说的','刚才说','刚刚说','刚才回答','告诉我说',
                                 '提到','的发言','的回答','的意思','刚刚提到','认为','建议我们'))):
         return 'incomplete',None

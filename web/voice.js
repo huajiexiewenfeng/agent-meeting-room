@@ -195,53 +195,75 @@ const voiceUI=(()=>{
       if(!local)throw Error('未找到本机中文语音，服务器也未启用朗读')
       const node=btn.closest('.message,.dmLine')?.querySelector('.msg,.said')?.cloneNode(true)
       node?.querySelectorAll('pre').forEach(block=>block.replaceWith('（详见文字）'))
-      const body=node?.textContent?.replace(/https?:\/\/\S+/g,'（详见文字）')
+      const body=node?.textContent?.replace(/https?:\/\/[^\s。，？！；、]+/gi,'（详见文字）')
       if(!body)throw Error('没有可朗读的文字')
-      const u=new SpeechSynthesisUtterance(body.slice(0,600))
-      u.voice=local;u.lang=local.lang
+      // Only local voices are eligible for this fallback. Enqueue one piece
+      // at a time, so a stale end event after Stop cannot restart playback.
+      const parts=body.match(/[\s\S]{1,95}?(?:[。？！?!；;\n]|\.(?=\s|$)|$)|[\s\S]{1,96}/gu)
+      let index=0
+      function next(){
+        if(playing!==p)return
+        if(index===parts.length)return stopPlayer()
+        const u=new SpeechSynthesisUtterance(parts[index++])
+        u.voice=local;u.lang=local.lang
+        u.onend=next
+        u.onerror=()=>{if(playing===p)stopPlayer()}
+        speechSynthesis.speak(u)
+      }
       p.local=true;p.loading=false
-      u.onend=u.onerror=()=>{if(playing===p)stopPlayer()}
-      speechSynthesis.speak(u)
+      next()
       updatePlayer()
       return
     }
-    const audio=p.audio=new Audio()
-    // Prefetch at most one short piece. Stopping aborts any in-flight request.
-    async function play(index,part){
-      if(playing!==p)return
-      if(p.url)URL.revokeObjectURL(p.url)
-      p.url=URL.createObjectURL(part.file)
-      audio.src=p.url
-      p.loading=false;updatePlayer()
-      await audio.play()
-      if(playing!==p)return
-      const next=index+1<part.count?readPart(p,req,index+1).catch(e=>({error:e})):null
-      audio.onended=async()=>{
-        if(playing!==p)return
-        if(!next)return stopPlayer()
-        p.loading=true;updatePlayer()
-        const value=await next
-        if(playing!==p)return
-        if(value.error)playError(value.error)
-        else play(index+1,value).catch(playError)
-      }
-    }
-    await play(0,await readPart(p,req,0))
+    await playParts(p,req)
   }
-  async function playFloor(req,beforePlay){
-    const p=start({floor:true})
+  // A single player owns the whole answer. Only one subsequent clip can be
+  // in flight. Stop cancels that request and releases every active media URL.
+  async function playParts(p,req,beforePlay,progress){
+    const signal=p.abort.signal
     try{
-      const part=await readPart(p,req,0)
+      let part=await readPart(p,req,0)
       if(playing!==p||beforePlay?.()===false)return
-      p.url=URL.createObjectURL(part.file)
-      const a=p.audio=new Audio(p.url)
-      await new Promise((resolve,reject)=>{
-        a.onended=resolve
-        a.onerror=()=>reject(Error('无法播放这段音频'))
-        p.abort.signal.addEventListener('abort',resolve,{once:true})
-        a.play().catch(reject)
-      })
+      const count=part.count
+      if(!Number.isSafeInteger(count)||count<1)throw Error('语音分段无效')
+      const audio=p.audio=new Audio()
+      for(let index=0;index<count&&playing===p;index++){
+        if(part.count!==count)throw Error('语音内容已变化，请查看文字')
+        if(p.url)URL.revokeObjectURL(p.url)
+        p.url=URL.createObjectURL(part.file)
+        audio.src=p.url
+        p.loading=false;updatePlayer()
+        let next
+        await new Promise((resolve,reject)=>{
+          const finish=error=>{
+            signal.removeEventListener('abort',cancel)
+            audio.onended=audio.onerror=null
+            if(error)reject(error)
+            else resolve()
+          }
+          const cancel=()=>finish()
+          signal.addEventListener('abort',cancel,{once:true})
+          audio.onended=cancel
+          audio.onerror=()=>finish(Error('无法播放这段音频'))
+          audio.play().then(()=>{
+            if(playing!==p)return
+            progress?.(index+1,count)
+            if(index+1<count&&playing===p)next=readPart(p,req,index+1).catch(error=>({error}))
+          }).catch(finish)
+        })
+        if(playing!==p||index+1===count)return
+        if(!next)throw Error('未能播放下一段')
+        p.loading=true;updatePlayer()
+        part=await next
+        if(playing!==p)return
+        if(part.error)throw part.error
+      }
+    }catch(e){
+      if(playing===p)throw e
     }finally{if(playing===p)stopPlayer()}
+  }
+  function playFloor(req,beforePlay,progress){
+    return playParts(start({floor:true}),req,beforePlay,progress)
   }
   function playError(e){
     if(e.name==='AbortError')return

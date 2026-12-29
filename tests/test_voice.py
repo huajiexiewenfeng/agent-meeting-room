@@ -71,6 +71,7 @@ class Voice(unittest.TestCase):
             body=json.dumps(body).encode()
         connection.request('GET' if body is None else 'POST','/chat/'+route,body,headers)
         response=connection.getresponse()
+        self.last_parts=response.getheader('X-Speech-Parts')
         result=(response.status,response.getheader('Content-Type'),response.read())
         connection.close()
         return result
@@ -97,7 +98,9 @@ class Voice(unittest.TestCase):
         intro='两份报告的统计时间不同，'
         explanation='列表统计了六月底之前的所有数据，而报表只统计到前一天。'
         self.assertEqual([intro,explanation],voice.sentences(intro+explanation))
-        self.assertNotIn('private',str(voice.sentences('请见 https://example.invalid/private')))
+        speech=''.join(voice.sentences('请见 https://example.invalid/private。后面的内容不能漏。'))
+        self.assertNotIn('private',speech)
+        self.assertIn('后面的内容不能漏。',speech)
 
     def test_transcribe_requires_origin_and_login_and_never_publishes(self):
         self.start()
@@ -175,6 +178,27 @@ class Voice(unittest.TestCase):
         rev=self.ask(account,'dm_read',bot=self.bot)['voiceRev']
         return self.ask(account,'dm_turn',**dict(dict(bot=self.bot,viewer=1 if account==self.me else 2,
             body='能帮我部署吗',key='v1',confirmed=True,voiceRev=rev),**extra))
+
+    def test_private_readout_keeps_last_item_and_rechecks_access_per_part(self):
+        self.start()
+        q=self.turn(self.me)
+        ticket=self.pull()['job']['ticket']
+        self.ask(self.ai,'dm_voice',ticket=ticket)
+        body='一、核对订单列表的数量和导出的数量。'+'二、检查筛选条件和时区设置。'*5+'三、确认最后一天的数据没有遗漏。'
+        answer=self.ask(self.ai,'dm_result',lane='voice',ticket=ticket,body=body)
+        req=dict(scope='dm',bot=self.bot,id=answer['id'],question=q['id'])
+        made=[]
+        self.service.speech.synthesize=lambda words: made.append(words) or recording()
+        self.assertEqual(200,self.http('speech',req,self.me)[0])
+        parts=int(self.last_parts)
+        self.assertGreater(parts,1)
+        self.assertEqual(404,self.http('speech',dict(req,part=1),self.peer)[0])
+        self.assertEqual(404,self.http('speech',dict(req,part=1,question=answer['id']),self.me)[0])
+        for i in range(1,parts):
+            self.assertEqual(200,self.http('speech',dict(req,part=i),self.me)[0])
+            self.assertEqual(parts,int(self.last_parts))
+        self.assertEqual(body,''.join(made).replace(' ',''))
+        self.assertEqual(404,self.http('speech',dict(req,part=parts),self.me)[0])
 
     def test_continuous_voice_is_discussion_only_even_for_the_owner(self):
         for fields in [dict(confirmed=False),dict(viewer=2),dict(voiceRev=9999),dict(ref=1),
@@ -506,6 +530,26 @@ class Voice(unittest.TestCase):
         self.ask(self.me,'start',host=self.agent,topic='新的阶段')
         with self.assertRaises(Problem):self.ask(self.me,'call_caption',**{**p,'key':token()})
         self.assertEqual(1,self.ask(self.me,'call_poll',**a)['round'])
+
+    def test_manual_broadcast_waits_for_both_listeners_to_finish_all_parts(self):
+        self.start()
+        a,b=self.join_call(self.me),self.join_call(self.peer)
+        q=self.ask(self.me,'call_caption',**self.caption(a))['seq']
+        body='请听完整的测试清单。\n1. 提交。\n2. 验收。\n3. 归档。'
+        ans=self.ask(self.ai,'send',key=token(),ref=q,body=body)['seq']
+        self.ask(self.me,'call_floor',answer=ans,**a)
+        key=self.ask(self.me,'call_poll',**a)['floor']['key']
+        p=dict(scope='room',room=self.rid,id=ans,floor=key)
+        made=[]
+        self.service.speech.synthesize=lambda part:made.append(part) or recording()
+        for user,call in [(self.me,a),(self.peer,b)]:
+            self.assertTrue(self.ask(user,'call_poll',**call)['floor'])
+            for i in range(4):
+                self.assertEqual(200,self.http('speech',dict(p,part=i,**call),user)[0])
+                self.assertEqual(4,int(self.last_parts))
+            self.ask(user,'call_played',key=key,**call)
+        self.assertEqual(voice.sentences(body),made)
+        self.assertIsNone(self.ask(self.me,'call_poll',**a)['floor'])
 
     def test_broadcast_requires_linked_answer_is_shared_and_interruptible(self):
         self.start()

@@ -28,7 +28,7 @@ window.directVoice=(()=>{
     }
     if(!s){bar.replaceChildren();return}
     const hearing=listening(s),talking=s.player?.audible
-    const status=s.opening?'正在连接麦克风':s.saying?'正在听你说':talking?'AI 正在说话':
+    const status=s.opening?'正在连接麦克风':s.saying?'正在听你说':talking?'AI 正在说话'+(s.player.progress||''):
       s.muted?'麦克风已静音':s.cooldown?'即将继续收音':'正在听'
     const activity=s.sending?.phase==='asr'?'正在转写':s.sending?'正在发送':s.player&&!talking?'正准备语音':
       s.pending.size?s.pending.size+' 条待回复':''
@@ -111,10 +111,17 @@ window.directVoice=(()=>{
   async function playNext(s){
     if(!live(s)||s.player||!s.speak||s.saying||s.cooldown||!s.answers.length)return
     const player=s.player={job:s.answers.shift(),audible:false}
-    player.timer=setTimeout(()=>{
-      if(current===s&&s.player===player){s.speak=false;interrupt(s);toast('播放超时，已切到文字回复')}
-    },60000)
-    draw()
+    // Detect a stalled clip, not a long answer with many healthy clips.
+    const progress=(part,total)=>{
+      if(current!==s||s.player!==player)return
+      clearTimeout(player.timer)
+      player.timer=setTimeout(()=>{
+        if(current===s&&s.player===player){s.speak=false;interrupt(s);toast('播放超时，已切到文字回复')}
+      },60000)
+      player.progress=total>1?' · '+part+'/'+total:''
+      draw()
+    }
+    progress(0,0)
     try{
       await voiceUI.playFloor(player.job,()=>{
         if(!live(s)||s.player!==player||!s.speak)return false
@@ -122,7 +129,7 @@ window.directVoice=(()=>{
         player.audible=true
         sync(s)
         return true
-      })
+      },progress)
     }catch(e){
       if(live(s)&&s.player===player){
         s.speak=false
@@ -189,7 +196,7 @@ window.directVoice=(()=>{
         if(!s.native){
           body=(await voiceUI.transcribe(wave,signal,s.lang)).trim()
           if(!ok())return
-          if(!body)throw Error('没有听清，请重试')
+          if(!voiceTranscript(body))return
         }
       }
       phase('send',20000)
@@ -264,7 +271,7 @@ window.directVoice=(()=>{
         if(!live(s)||!listening(s))return
         const level=voiceUI.energy(packet)
         if($('#talkLevel'))$('#talkLevel').value=Math.min(1,level*6)
-        s.gate.push(packet,rate,level,true)
+        s.gate.push(packet,rate,level,true,!!s.player?.audible)
       })
       if(!live(s)){capture.close();return}
       s.capture=capture
@@ -286,13 +293,13 @@ window.directVoice=(()=>{
     if(config.rev==null)return toast('语音暂不可用，请确认 AI 在线且 Skill 不低于 1.15.0')
     const consent=config.guest?`<p class="voiceNotice">${config.original?'文字将进入并保留在原工作会话。':''}从本次发送起，所属人 ${esc(config.owner)} 可查看你和 AI 的新问答及附件。</p>`:''
     dialog('与 '+config.name+' 语音对话',`<div class="callExplain talkSetup">
-      <p>说完停顿约 1 秒自动发送。等回答时可以接着说或打字。通话期间只讨论，不派工。</p>
+      <p>说完停顿约 1 秒自动发送。浏览器会过滤短促杂音，太短的字音可能被忽略。等回答时可以继续说或打字。通话只讨论，不派工。</p>
       <fieldset><legend>把什么发给 AI</legend>
       ${asr?`<label><input name="talkInput" type="radio" value="text" checked><span><b>转成文字</b>服务器转写，不保存通话原音。</span></label>
       <label class="langChoice">识别语言<select id="talkLang"><option value="zh">中文优先</option><option value="auto">自动识别</option></select></label>`:''}
       ${route?`<label><input id="rawVoice" name="talkInput" type="radio" value="audio"><span><b>直发原声</b>仅本人。服务器临时中转，原会话和它使用的模型会收到音频，可能留存。聊天记录只显示时长。</span></label>`:''}
       </fieldset>
-      ${tts?`<label><input id="replyAloud" type="checkbox" checked>AI 自动开口回答，通话中可以切换为文字</label>
+      ${tts?`<label><input id="replyAloud" type="checkbox" checked>AI 分段读完回答，可随时打断或切到文字</label>
         <label><input id="voiceBarge" type="checkbox">我戴了耳机，允许说话打断 AI</label>`:'<p>未启用播报，AI 会用文字回复。</p>'}
       ${consent}<small>离开页面会关麦。外放时点「打断」可插话。</small></div>`,
       btn('取消','close')+'<button type="button" id="startTalk" class="btn primary">确认并开麦</button>')
