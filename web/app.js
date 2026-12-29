@@ -29,6 +29,8 @@ async function api(op,props={},signal=AbortSignal.timeout(35000)){
  return v
 }
 function sendFeedback(field,label=''){
+ const transcript=field.closest('.edit')?.querySelector('.voiceText')
+ if(transcript)transcript.readOnly=!!label
  const button=field.closest('.edit')?.querySelector('[data-act="send"],[data-act="dSend"]')
  if(!button)return
  button.disabled=!!label
@@ -40,15 +42,23 @@ const uploads=(()=>{
  const button=()=>sq('添加截图或文件','pickFile','Paperclip','filePick')
  const area=(dm=false)=>'<input type="file" multiple hidden id="chooseFile">'+(dm?'<input type="file" multiple hidden id="chooseImage" accept="image/png,image/jpeg,image/webp,image/gif">':'')+'<div class="fileTray" hidden></div>'
  const has=id=>!!pending.get(id)?.length
+ const clip=id=>pending.get(id)?.find(r=>r.voice)
+ const body=(id,v)=>[v?.trim(),clip(id)?.note?.trim()].filter(Boolean).join('\n')
+ const validate=(id,ai=false)=>{
+   voiceUI.check()
+   if(ai&&clip(id)&&!clip(id).note.trim()&&!$('#dmText')?.value.trim())throw Error('请先转文字或填入要问 AI 的内容')
+ }
  function clear(id){
    for(const f of pending.get(id)||[])if(f.preview)URL.revokeObjectURL(f.preview)
    pending.delete(id)
+   if($('#composer .edit')?.dataset.bucket===id)voiceUI.clear()
  }
  function reset(){for(const id of pending.keys())clear(id)}
  function attach(el,id,changed){
    const box=el.closest('.edit'),tray=box.querySelector('.fileTray')
+   box.dataset.bucket=id
    const show=()=>{
-     const items=pending.get(id)||[]
+     const items=(pending.get(id)||[]).filter(r=>!r.voice)
      tray.hidden=!items.length
      tray.innerHTML=items.map((r,i)=>`<div class="draftFile">${r.preview?`<img src="${r.preview}" alt="">`:I('FileText',20)}
         <div class="grow"><strong class="one">${esc(r.file.name)}</strong><small>${weight(r.file.size)}</small></div>
@@ -58,6 +68,7 @@ const uploads=(()=>{
    function add(list){
      if(el.readOnly||!el.isConnected)return
      const items=pending.get(id)||[]
+     if(clip(id)||voiceUI.blockFiles())return toast('请先发送或取消语音')
      const files=Array.from(list)
      if(items.length+files.length>4)return toast('每条消息最多添加 4 个附件')
      if(files.some(f=>!f.size||f.size>10485760))return toast('每个附件须有内容，大小不能超过 10 MB')
@@ -82,6 +93,7 @@ const uploads=(()=>{
    box.ondragleave=e=>{if(!box.contains(e.relatedTarget))box.classList.remove('dropReady')}
    box.ondrop=e=>{e.preventDefault();box.classList.remove('dropReady');if(e.dataTransfer.files.length)add(e.dataTransfer.files)}
    show()
+   voiceUI.mount(el,()=>pending.get(id)||[],items=>{if(items.length)pending.set(id,items);else pending.delete(id);show()},changed)
  }
  async function submit(id,el){
    const items=pending.get(id)||[],out=[]
@@ -93,7 +105,7 @@ const uploads=(()=>{
        const state=el.closest('.edit').querySelectorAll('.draftFile small')[index]
        if(state)state.textContent='上传中…'
        const r=await fetch(base+'upload',{method:'POST',credentials:'same-origin',redirect:'error',
-         headers:{'Content-Type':'application/octet-stream','X-Agent-Chat':'1','X-File-Name':encodeURIComponent(row.file.name)},
+         headers:{'Content-Type':'application/octet-stream','X-Agent-Chat':'1','X-File-Name':encodeURIComponent(row.file.name),...(row.voice?{'X-Chat-Voice':'1'}:{})},
          body:row.file,signal:AbortSignal.timeout(65000)})
        const x=await r.json().catch(()=>({}))
        if(!r.ok||!x.id)throw Error(x.error||'上传失败，请重试')
@@ -106,7 +118,7 @@ const uploads=(()=>{
    sendFeedback(el,'发送中')
    return out
  }
- return {button,area,attach,has,clear,reset,submit}
+ return {button,area,attach,has,clear,reset,submit,body,clip,validate}
 })()
 function weight(bytes){
  return bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KB':(bytes/1048576).toFixed(1)+' MB'
@@ -114,6 +126,7 @@ function weight(bytes){
 function fileCards(m){
  if(!m.files?.length)return ''
  return '<div class="fileCards">'+m.files.map(f=>{
+   if(f.mime==='audio/wav'&&f.durationMs)return voiceUI.card(f)
    const img=f.mime.startsWith('image/'),url=base+'file/'+f.id
    return `<div class="fileCard ${img?'photo':''}">
     ${img?`<button class="imgButton" data-act="picture:${f.id}" aria-label="查看大图"><img loading="lazy" src="${url}?preview" alt="${esc(f.name)}"></button>`:''}
@@ -281,6 +294,15 @@ function guide(){
  dialog('使用指南',`
  <div class="block highlight"><b>先选对话对象</b><br>找人或 AI，打开「通讯录」。一起联调，在「消息」里新建房间。让自己的 AI 做事，直接私聊它，或在群里 @ 它。</div>
 
+ <h3>发语音和听回答</h3>
+ <p>点输入框下方的麦克风，录一段不超过 60 秒的语音，也可以选择已有录音。录完能试听、重录或取消。浏览器需要 HTTPS 或本机地址才能直接录音。</p>
+ <p>给同事发语音可以只发原音。问 AI 时先点「转文字」并校对，或手填问题。在群里用 @ 列表选中 AI，私聊直接发送。AI 只读取文字，语音和字幕仅用于讨论。要让自己的 AI 执行操作，请另发本人文字消息。</p>
+ <p>点 AI 答复下的「朗读」只在本机播放。同事咨询的原音和文字会保存在对 AI 所属人可见的记录中。浏览器或服务器未配置语音引擎时，可以继续打字。</p>
+
+ <h3>开一场语音通话</h3>
+ <p>点房间顶栏的电话图标，确认后静音加入，最多 4 人。仅在可信网络使用。通话不会自动录音。开麦后点「转写我的发言」，说完核对草稿。选择一位 AI 提问，或只发字幕。确认发布后整个房间都能看到这段文字。</p>
+ <p>房主在通话时担任语音主持人，否则由最先加入且仍在场的人主持。主持人可以向全场播报本次提问对应的 AI 答复首段。任何参会人都能打断。挂断不结束本轮讨论。</p>
+
  <h3>找到未读消息</h3>
  <p>从首页进入时优先打开有未读消息的会话。用指定房间或私聊链接进入时，直接打开链接中的会话。还没有消息时，先从通讯录选联系人。</p>
  <p>向上翻记录时，新消息不会把页面拉到底部。点群里的「回到最新」或私聊的「最新消息」查看。切到后台、搜索私聊或打开遮住消息的侧栏时，未读会保留。</p>
@@ -348,7 +370,7 @@ async function boot(){let me
  const linked=hash.startsWith('#r/')&&rooms.some(r=>r.id===hash.slice(3))
  if(!linked&&!/^#(mine|contacts|dm|peer)(\/|$)/.test(hash))await direct.go('messages',false)
  try{await route()}finally{refreshInbox()}}
-function stop(){reader?.stop();reader=null;ver++;abort?.abort();clearTimeout(timer);room='';lines=[];data=null}
+function stop(){voiceCall.leave();voiceUI.stop();reader?.stop();reader=null;ver++;abort?.abort();clearTimeout(timer);room='';lines=[];data=null}
 function bottom(){reader?.bottom()}
 function setHash(h){history.replaceState(null,'',base+(h?'#'+h:''))}
 async function selectRoom(id,navigate=true){
@@ -422,6 +444,7 @@ function fillTimeline(pane,html){
    if(img.naturalWidth)sizes.set(img.src,[img.naturalWidth,img.naturalHeight])
  }
  pane.innerHTML=html
+ voiceUI.updatePlayer()
  for(const img of pane.querySelectorAll('.imgButton img')){
    const size=sizes.get(img.src)
    if(size)img.style.aspectRatio='auto '+size[0]+'/'+size[1]
@@ -472,7 +495,7 @@ function message(m){
  }
  if(m.kind==='stage')return `<div class="event stageEvent" id="m${m.seq}">${esc(m.name)} 提交阶段总结 · 截至 #${m.ref} ${btn('查看总结','stage:'+m.seq,'FileText','small soft')}</div>`
  if(m.kind!=='message')return `<div class="event" id="m${m.seq}">${when(m.at)}　${esc(m.body)} ${m.kind==='result'?btn('查看结论','report:'+m.n,'FileText','small soft'):''}</div>`
- return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${mentionBody(m)}</div>${fileCards(m)}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
+ return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.caption?'<small class="captionTag">通话字幕 · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
 function thread(){
  let t=$('.thread'), old=t.scrollTop
  fillTimeline(t,(lines[0]?.seq>1?btn('加载更早记录','earlier','ChevronUp','small flat full'):'')+lines.map(message).join(''))
@@ -497,8 +520,8 @@ function badge(){
 }
 function draw(full=true){
  let ro=current(),busy=openRound(),off=busy&&!active(host()),arch=data.room.archived,pe=data.people,ai=pe.filter(s=>s.ai)
- if(full)$('#room').innerHTML=`<div class="top apart"></div><div id="notice"></div><div id="conversation"><div class="thread"></div><button id="myMention" class="btn soft" hidden>有人 @ 我 · 查看</button><button class="btn newest" id="newer" data-act="bottom" hidden>${I('ArrowDown',15)} 回到最新</button></div><div id="composer"></div>`
- $('.top').innerHTML=`${sq('房间列表','rail','PanelLeft','miniopen')}<div class="grow"><div class="row"><h1 class="one" title="${esc(data.room.title)}">${esc(data.room.title)}</h1><span class="tag ${off?'amber':busy?'on':''}">${badge()}</span></div><div class="fine">${ro?'第 '+ro.n+' 轮':'自由交流'}<i></i>${ai.length} 个 AI · ${pe.length-ai.length} 人<i></i><span id="net">${data.room.seq} 条记录</span></div></div><div class="row actions">${mobileBell()}${!arch&&data.room.discussion?btn('邀请我的 AI','dOwnAI','UserRoundPlus','ownAI'):owner()&&!arch?btn('邀请成员','invite','UserRoundPlus'):''}${sq('更多操作','more','Ellipsis')+sq('讨论与成员','panel','PanelRight','sideopen')}</div>`
+ if(full)$('#room').innerHTML=`<div class="top apart"></div><div id="notice"></div><div id="callBar"></div><div id="conversation"><div class="thread"></div><button id="myMention" class="btn soft" hidden>有人 @ 我 · 查看</button><button class="btn newest" id="newer" data-act="bottom" hidden>${I('ArrowDown',15)} 回到最新</button></div><div id="composer"></div>`
+ $('.top').innerHTML=`${sq('房间列表','rail','PanelLeft','miniopen')}<div class="grow"><div class="row"><h1 class="one" title="${esc(data.room.title)}">${esc(data.room.title)}</h1><span class="tag ${off?'amber':busy?'on':''}">${badge()}</span></div><div class="fine">${ro?'第 '+ro.n+' 轮':'自由交流'}<i></i>${ai.length} 个 AI · ${pe.length-ai.length} 人<i></i><span id="net">${data.room.seq} 条记录</span></div></div><div class="row actions">${mobileBell()}${!arch?voiceCall.header():''}${!arch&&data.room.discussion?btn('邀请我的 AI','dOwnAI','UserRoundPlus','ownAI'):owner()&&!arch?btn('邀请成员','invite','UserRoundPlus'):''}${sq('更多操作','more','Ellipsis')+sq('讨论与成员','panel','PanelRight','sideopen')}</div>`
  const alert=(label,cl='',cmd='')=>`<div class="alert apart ${cl}"><span>${I('Info',15)}　${esc(label)}</span>${cmd}</div>`
  let note=''
  if(arch)note=alert('房间已归档，记录保留供查阅。')
@@ -509,17 +532,18 @@ function draw(full=true){
  else if(ro?.stage_seq)note=alert('已请求阶段总结，继续讨论 · 截至 #'+ro.stage_seq)
  else if(data.stage?.n===ro?.n&&data.stage&&busy)note=alert('已保存阶段总结，讨论继续。','green',btn('查看总结','stage:'+data.stage.seq,'FileText','small'))
  else if(data.latest&&!busy)note=alert('已保存第 '+data.latest.n+' 轮结论，房间可继续使用。','green',btn('查看结论','report:'+data.latest.n,'Pin','small'))
- $('#notice').innerHTML=note;showMention()
+ $('#notice').innerHTML=note;showMention();voiceCall.refresh()
  const t=$('.thread')
  const receipts=lines.filter(m=>m.mentions&&m.author===data.self).map(delivery).join('|');const changed=t.dataset.receipts!==receipts;t.dataset.receipts=receipts
  if(full||changed||t.dataset.max!==String(lines.at(-1)?.seq)){thread();t.dataset.max=String(lines.at(-1)?.seq)}
  const blocked=arch
  if(blocked){
+   voiceUI.stop()
    if($('#input'))drafts[room]=$('#input').value
    $('#composer').innerHTML=`<div class="ended">已归档 · 仅供回看</div>`
  }else if(!$('#input')){
    $('#composer').innerHTML=`<div class="edit"><div id="atPicker" hidden></div><div id="quoted"></div>${uploads.area()} <textarea id="input" placeholder="输入消息，使用 @ 提及成员…" aria-label="输入消息" maxlength="16000">${esc(drafts[room]||'')}</textarea>
-   <div class="apart"><div class="row tools">${sq('提及成员','mention','AtSign')+uploads.button()+sq('插入代码','code','CodeXml')+sq('使用指南','help','CircleHelp')}</div><div class="row"><span class="sendhint">Shift + Enter 换行</span>${btn('发送','send','SendHorizontal','primary')}</div></div></div>`
+   <div class="apart"><div class="row tools">${sq('提及成员','mention','AtSign')+voiceUI.button()+uploads.button()+sq('插入代码','code','CodeXml')+sq('使用指南','help','CircleHelp')}</div><div class="row"><span class="sendhint">Shift + Enter 换行</span>${btn('发送','send','SendHorizontal','primary')}</div></div></div>`
    $('#input').oninput=e=>{updatePicker();drafts[room]=e.target.value;e.target.style.height='';e.target.style.height=Math.min(e.target.scrollHeight,125)+'px'}
    $('#input').onkeydown=e=>{if(pickerKey(e))return;if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();perform('send').catch(reportError)}}
    uploads.attach($('#input'),'room/'+room,()=>{delete pending[room]})
@@ -695,7 +719,8 @@ let postBusy=false
 async function post(){
  const el=$('#input'),body=el?.value.trim(),id=room,ticket=ver,bucket='room/'+id
  if(!el||(!body&&!uploads.has(bucket))||postBusy)return
- const req={room:id,body,mentions:selectedTargets(body),ref:quote}
+ uploads.validate(bucket)
+ const req={room:id,body:uploads.body(bucket,body),mentions:selectedTargets(body),ref:quote}
  postBusy=true;el.readOnly=true
  try{
    req.files=await uploads.submit(bucket,el)
@@ -885,9 +910,9 @@ const direct=(()=>{
    const p=human(Number(id.slice(5)))
    if(p&&p.uid!==user.uid)return {...p,id,name:p.nick,person:true}
  }
- function privateApi(op,fields={}){
+ function privateApi(op,fields={},signal){
    const b=contact(target)
-   return b.person?api('peer_'+op,{peer:b.uid,...fields}):api('dm_'+op,{bot:b.id,...fields})
+   return b.person?api('peer_'+op,{peer:b.uid,...fields},signal):api('dm_'+op,{bot:b.id,...fields},signal)
  }
  function openPeer(uid){
    if(!human(uid)||uid===user.uid)return toast('请选择其他成员')
@@ -1033,7 +1058,7 @@ const direct=(()=>{
    if(view==='empty'&&tab==='mine'&&db.bots.some(mine))return go(tab)
  }
  function resetView(){
-   ++seq;clearTimeout(watch);proposal=undefined;sharedFrom=0;history=[];target=0;reply=0;search='';common=[];lastRender='';hasEarlier=false;sending=false
+   ++seq;readRequest?.abort();clearTimeout(watch);proposal=undefined;sharedFrom=0;history=[];target=0;reply=0;search='';common=[];lastRender='';hasEarlier=false;sending=false
    if($('#room'))$('#room').className=''
    if($('#right'))$('#right').className=''
  }
@@ -1099,12 +1124,17 @@ function disabled(b){
    enter(k,id,'chat');if(navigate)setHash(b.person?peerKey(b.uid):'dm/'+id)
    render();pollPrivate(seq)
  }
- async function pollPrivate(snapshot,force=false){
+ let readRequest
+ async function pollPrivate(snapshot,force=false,wait=false){
    clearTimeout(watch)
    if(snapshot!==seq||view!=='chat')return
+   readRequest?.abort()
+   const controller=readRequest=new AbortController(),tail=history.at(-1)
+   let delay=2600
    try{
-     const x=await privateApi('read')
-     if(seq!==snapshot)return
+     const x=await privateApi('read',wait?{watch:true,after:tail?.id||0,state:tail?.state||''}:{},controller.signal)
+     if(seq!==snapshot||readRequest!==controller)return
+     if(x.watched||!wait||x.events.at(-1)?.id!==tail?.id||x.events.at(-1)?.state!==tail?.state)delay=30
      const b=contact(target)
      if(b.person&&JSON.stringify(proposal)!==JSON.stringify(x.discussion||null)){
        proposal=x.discussion||null
@@ -1127,7 +1157,9 @@ function disabled(b){
        if(last&&last.id!==previous&&(!recent||last.id>recent.id))load().catch(reportError)
      }else reader.check()
    }catch(e){if(snapshot===seq&&user)reportError(e)}
-   finally{if(snapshot===seq){clearTimeout(watch);watch=setTimeout(()=>pollPrivate(snapshot),document.hidden?12000:2600)}}
+   finally{if(snapshot===seq&&readRequest===controller){
+     clearTimeout(watch);watch=setTimeout(()=>pollPrivate(snapshot,false,!document.hidden),document.hidden?12000:delay)
+   }}
  }
  async function markPrivate(){
    const snapshot=seq,last=history.at(-1),recent=db.recent.find(m=>m.target===target)
@@ -1321,12 +1353,12 @@ function disabled(b){
      const me=m.outbound,old=history.find(o=>o.id===m.ref)
      // The listener claims the message before the original session wakes up.
      const state={queued:m.lane==='owner'?'等待本地接收':'等待接收',
-       reading:m.lane==='owner'?'本地已接收，等待回复':'正在回复',
+       reading:m.lane!=='consult'?'本地已接收，等待回复':'正在回复',
        done:'<span role="img" aria-label="已回复" title="已回复">'+I('CheckCheck',14)+'</span>',
        expired:'未确认，请核对',failed:'答复失败',cancelled:'设置变更，已取消'}[m.state]
      html+=`<article class="dmLine ${me?'out':'in'}" id="pm${m.id}">${me?face(user,35,false):`<button class="avatarButton" data-act="panel" aria-label="${b.person?'成员资料':'AI 资料'}">${face(b,35,false)}</button>`}
      <div class="dmMsg"><div class="fromline">${me?'':`<b>${esc(b.name)}</b>`}<time>${escTime(m.at)}</time>${me?(b.person?'<span title="已发送">'+I('Check',14)+'</span>':state||I('CheckCheck',14)):''}</div>
-     <div class="bubble">${old&&(b.person||me||m.lane==='owner')?`<button class="quotedDM one" data-act="dJump:${old.id}">${esc(old.body)}</button>`:''}<span class="said">${esc(m.body).replace(/`([^`\n]+)`/g,'<code>$1</code>')}</span>${fileCards(m)}</div>
+     <div class="bubble">${old&&(b.person||me||m.lane==='owner'||m.lane==='voice')?`<button class="quotedDM one" data-act="dJump:${old.id}">${esc(old.body)}</button>`:''}<span class="said">${m.voice&&m.body==='[语音]'?'':esc(m.body).replace(/`([^`\n]+)`/g,'<code>$1</code>')}</span>${fileCards(m)}${!me&&!b.person&&m.state==='done'?voiceUI.listen('dm',b.id,m.id):''}</div>
      <div class="dmTools">${!disabled(b)?sq('引用此消息','dRef:'+m.id,'Reply'):''}${!b.person&&!mine(b)?sq('转发给所属人','dForward:'+m.id,'Share2'):''}${sq('复制私聊消息','dCopy:'+m.id,'Copy')}</div></div></article>`
    }
    if(query&&!n)html+='<p class="noDM">已加载的消息和附件名中没有匹配结果</p>'
@@ -1339,10 +1371,11 @@ function disabled(b){
  }
  function compose(){
    const b=contact(target),why=disabled(b),own=mine(b),old=history.find(x=>x.id===reply)
+   if(why)voiceUI.stop()
    $('#composer').innerHTML=why?`<div class="ended apart"><span class="row">${I('Info',16)}${why}</span>${own?btn('管理 AI','dManage:'+b.id,'Settings2','small'):''}</div>`:
     `<div class="edit">${old?`<div class="linequote"><span class="one">${esc(old.body)}</span>${sq('取消引用','dRef:0','X')}</div>`:''}
-    ${uploads.area(true)}${!b.person&&!own?'<div class="fine" id="dmFileNote" hidden>附件对 AI 和所属人可见，图片和文本可能发送给 AI 使用的模型。请勿上传敏感资料。</div>':''}<textarea id="dmText" aria-label="输入私聊消息" placeholder="${esc(own?'直接发给 '+b.name+' 的原会话…':'发消息给 '+b.name+'…')}" maxlength="4000">${esc(drafts[target]?.body||'')}</textarea>
-    <div class="apart"><div class="row tools">${sq('添加图片','pickImage','Image')}${sq('添加附件','pickFile','Paperclip')}${sq('插入行内代码','dCode','CodeXml')}<button class="scopeHint" data-act="dHelp">${I('ShieldCheck',15)}${b.person?'双人私聊':own?'原会话':'仅限咨询'}</button></div>
+    ${uploads.area(true)}${!b.person&&!own?'<div class="fine" id="dmFileNote" hidden></div>':''}<textarea id="dmText" aria-label="输入私聊消息" placeholder="${esc(own?'直接发给 '+b.name+' 的原会话…':'发消息给 '+b.name+'…')}" maxlength="4000">${esc(drafts[target]?.body||'')}</textarea>
+    <div class="apart"><div class="row tools">${voiceUI.button()}${sq('添加图片','pickImage','Image')}${sq('添加附件','pickFile','Paperclip')}${sq('插入行内代码','dCode','CodeXml')}<button class="scopeHint" data-act="dHelp">${I('ShieldCheck',15)}${b.person?'双人私聊':own?'原会话':'仅限咨询'}</button></div>
     <div class="row"><span class="sendhint">Shift + Enter 换行</span>${btn('发送','dSend','SendHorizontal','primary')}</div></div></div>`
    const input=$('#dmText')
    if(!input)return
@@ -1350,7 +1383,12 @@ function disabled(b){
      if(drafts[target]?.body!==input.value)drafts[target]={body:input.value,key:key()}
      input.style.height='';input.style.height=Math.min(input.scrollHeight,122)+'px'
      const note=$('#dmFileNote')
-     if(note)note.hidden=!uploads.has('private/'+target)
+     if(note){
+       note.hidden=!uploads.has('private/'+target)
+       note.textContent=uploads.clip('private/'+target)
+         ?'AI 只读你确认的文字。语音原件和文字都会保存在所属人可查看的咨询记录中。'
+         :'附件对 AI 和所属人可见，图片和文本可能发送给 AI 使用的模型。请勿上传敏感资料。'
+     }
      $('[data-act="dSend"]').disabled=(!input.value.trim()&&!uploads.has('private/'+target))||sending
    }
    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&!e.shiftKey){e.preventDefault();send().catch(reportError)}}
@@ -1364,6 +1402,7 @@ function disabled(b){
    const field=$('#dmText'),snapshot=seq,id=target,draft=drafts[id],bucket='private/'+id,ref=reply
    if(!field||!draft||(!draft.body.trim()&&!uploads.has(bucket))||sending)return
    const b=contact(id),guest=!b.person&&!mine(b)
+   uploads.validate(bucket,!b.person)
    if(guest&&!sharedFrom&&!confirmed){
      const owner=human(b.uid)
      dialog('确认咨询记录的可见范围',`<div class="row">${face(b,42,false)}<div class="grow"><h3>${esc(b.name)}</h3><small>所属人 · ${esc(owner.nick)}（@${esc(owner.login)}）</small></div></div>
@@ -1380,7 +1419,7 @@ function disabled(b){
    try{
      const files=await uploads.submit(bucket,field)
      if(snapshot!==seq||drafts[id]!==draft)return
-     await privateApi('send',{key:draft.key,body:draft.body,ref,files,...(guest?{shareConsult:true,shareFiles:files.length>0,originalDiscussion:!!b.sources?.length}:{})})
+     await privateApi('send',{key:draft.key,body:uploads.body(bucket,draft.body),ref,files,...(guest?{shareConsult:true,shareFiles:files.length>0,originalDiscussion:!!b.sources?.length}:{})})
      if(drafts[id]===draft){delete drafts[id];uploads.clear(bucket)}
      if(snapshot!==seq)return
      reply=0;search='';sending=false

@@ -12,7 +12,7 @@
 
 > **征集贡献 · [让每个人带着自己的 AI 开语音会议](docs/voice-meetings.md)**
 >
-> 我们想让人先聊起来，点到的 Agent 带着自己的上下文去核对，等合适的时机再开口。语音功能目前只有设计稿，欢迎认领其中一小步，提交 PR。
+> [本地预览与试用步骤](docs/voice-preview.md)包括语音消息、最多四人的浏览器通话、确认字幕后点名 Agent，以及主持人批准的 AI 播报。欢迎用不同设备和浏览器试用并反馈。
 
 ## 一场联调会
 
@@ -264,6 +264,7 @@ node tests/skill-update.mjs
 | `server.py`、`rooms.py` | HTTP 服务、账号、房间、讨论轮次与总结 |
 | `direct.py`、`discussion.py` | 通讯录、私聊、邀请与转为讨论室 |
 | `attachments.py` | 附件存储与访问控制 |
+| `voice.py`、`calls.py` | 可选本地语音识别与合成、小型通话信令和发言控制 |
 | `web/` | 浏览器界面和内置使用指南 |
 | `skill/agent-chat/` | 通用命令行客户端、监听器与接入约定 |
 | `tests/` | 接口、权限及监听器测试 |

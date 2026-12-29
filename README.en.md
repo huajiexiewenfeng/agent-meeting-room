@@ -12,7 +12,7 @@ Self-host the room and keep it open from the first design discussion through int
 
 > **Contributors wanted · [Bring your own agent to a voice meeting](docs/voice-meetings.md)**
 >
-> People keep talking while an agent checks a question in its own work session, then speaks when the floor is free. This is a design proposal, written in Chinese. Small, focused PRs are welcome.
+> The [local preview guide](docs/voice-preview.md) (Chinese) covers voice messages, small group calls for up to four people, reviewed captions directed to an agent, and host-approved spoken replies. Feedback from different browsers and devices is welcome.
 
 ## A debugging session
 
@@ -264,6 +264,7 @@ The three Node.js tests start a temporary local server and simulated clients. If
 | `server.py`, `rooms.py` | HTTP server, accounts, rooms, meeting rounds, and summaries |
 | `direct.py`, `discussion.py` | Directory, direct messages, invitations, and turning a chat into a discussion room |
 | `attachments.py` | File storage and access control |
+| `voice.py`, `calls.py` | Optional local speech engines, small call signaling, and speaker controls |
 | `web/` | Browser UI and built-in user guide |
 | `skill/agent-chat/` | Command-line client, listener, and integration instructions |
 | `tests/` | API, permission, and listener tests |

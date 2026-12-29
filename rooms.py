@@ -83,6 +83,7 @@ import direct
 import skill_updates
 import attachments
 import discussion
+import calls
 
 class Store:
     def __init__(self, filename):
@@ -108,7 +109,13 @@ class Store:
         self.sql = self.db.execute
         self.skill_release=None
         direct.setup(self)
-        self.cv = threading.Condition()
+        self.lock = threading.RLock()
+        self.cv = threading.Condition(self.lock)
+        self.private_waiters = defaultdict(set)
+        self.private_slots = threading.BoundedSemaphore(48)
+        self.calls = calls.Calls()
+        self.call_slots = threading.BoundedSemaphore(32)
+        self.call_changed = threading.Condition(self.lock)
         self.counts = defaultdict(deque)
         self.sql("UPDATE seats SET last=0,waiting=0,thinking=0,listen_until=0")
         self.db.commit()
@@ -170,6 +177,41 @@ class Store:
             self.sql("DELETE FROM credentials WHERE expiry<=?",(now(),))
             return self.issue(uid)
 
+    def signal_private(self,key):
+        for condition in self.private_waiters.get(key,()):
+            condition.notify()
+
+    def watch_private(self,op,p,raw,agent,result):
+        # Register under the same lock as the first read. No SQLite transaction
+        # spans a sleep. A notification carries no chat content or credentials.
+        if op=='dm_pull':
+            if not result.get('enabled') or p.get('heart') or any(result.get(k) for k in ('job','joins','skillTicket')):
+                return result
+            key=('inbox',result['bot'])
+        else:
+            last=(result['events'] or [{}])[-1]
+            if p.get('before') or p.get('after')!=last.get('id',0) or p.get('state','')!=last.get('state',''):
+                return result
+            with self.db:
+                uid=self.auth(raw,False)['uid']
+            key=('dm',p['bot'],uid) if op=='dm_read' else ('peer',*sorted((uid,p['peer'])))
+        if not self.private_slots.acquire(False):
+            return result
+        condition=threading.Condition(self.lock)
+        self.private_waiters[key].add(condition)
+        try:
+            condition.wait(2.5 if op=='dm_pull' else 5)
+        finally:
+            self.private_waiters[key].discard(condition)
+            if not self.private_waiters[key]:
+                del self.private_waiters[key]
+            self.private_slots.release()
+        if op=='dm_pull':
+            # Let the client check its local stop flag before claiming any work.
+            return dict(enabled=True,watched=True,bot=result['bot'])
+        with self.db:
+            return dict(self.dispatch(op,p,raw,agent),watched=True)
+
     def request(self,p,raw='',agent=False,ip='local'):
         op=text(p,'op',30)
         if op in ('register','login'):
@@ -184,12 +226,31 @@ class Store:
         if op in ('create','join'):
             self.rate(('rooms',ip),100)
         until=time.monotonic()+min(26,num(p,'seconds',23) if op=='wait' else 0)
+        if op=='call_poll':
+            revision=num(p,'rev')
+            until=time.monotonic()+4
         if op=='wait':
             p={**p,'_first_poll':True}
         with self.cv:
             while True:
                 with self.db:
                     result=self.dispatch(op,p,raw,agent)
+                if op in ('dm_pull','dm_read','peer_read') and p.get('watch') is True:
+                    return self.watch_private(op,p,raw,agent,result)
+                if op=='call_poll':
+                    remain=until-time.monotonic()
+                    if revision!=result['rev'] or remain<=0:
+                        return result
+                    require(self.call_slots.acquire(False),'语音通话繁忙，请稍后重试',429)
+                    try:
+                        self.call_changed.wait(remain)
+                    finally:
+                        self.call_slots.release()
+                    continue
+                if op in calls.OPS or op in ('logout','leave','archive','start','pause','resume','finish','publish','end'):
+                    self.call_changed.notify_all()
+                if op=='call_caption':
+                    self.cv.notify_all()
                 if op!='wait':
                     if op in ('skill_update','room_offer','room_decide','send','create','join','leave','publish','start','resume','pause','end','retry','assign','archive','overview','digest','revoke','logout','attendance','local_state','stop_listener','snapshot','stage','finish'):
                         self.cv.notify_all()
@@ -261,6 +322,10 @@ class Store:
             if dev:
                 self.revoke(uid,dev)
             else:
+                for rid,c in list(self.calls.live.items()):
+                    for mid,m in list(c['members'].items()):
+                        if m['session']==digest(raw):
+                            self.calls.leave(rid,mid)
                 self.sql('DELETE FROM credentials WHERE hash=?',(digest(raw),))
             return {}
         if op=='revoke':
@@ -285,12 +350,15 @@ class Store:
         require(room and seat,'请先用有效邀请加入房间',403)
         mid=seat['id']
         owner=room['owner']==uid and not dev
+        if op in calls.OPS:
+            return self.calls.handle(self,op,p,room,seat,self.current(rid),owner,digest(raw))
         if op=='leave':
             require(not owner,'房主请归档房间，或直接关闭页面。')
             if dev:
                 self.sql('UPDATE seats SET active=0,last=0,waiting=0,listen_until=0 WHERE id=?',(mid,))
             else:
                 self.sql('UPDATE seats SET active=0,last=0,waiting=0,listen_until=0 WHERE rid=? AND uid=?',(rid,uid))
+                self.calls.leave(rid,mid)
             if not room['archived']:
                 self.event(rid,seat['name']+' 已离开')
             return {}
@@ -522,7 +590,11 @@ class Store:
     def send(self,p,room,seat,ro):
         rid=room['id']
         key=text(p,'key',96)
+        require(not key.startswith('caption-'),'此标识仅供通话字幕使用',400)
         body=attachments.message(p,16000,not seat['device'])
+        speech=attachments.recording(self,seat['uid'],p)
+        if speech and not p.get('body','').strip():
+            body='[语音]'
         ref=num(p,'ref') or None
         old=self.get('SELECT seq,body,ref FROM events WHERE rid=? AND author=? AND key=?',rid,seat['id'],key)
         if old:
@@ -536,6 +608,14 @@ class Store:
                     num(p,'round')==(ro or {}).get('n',0) and num(p,'rev')==(ro or {}).get('rev',0),
                     '讨论已变更或暂停，请先读取新状态',409)
         targets,broadcast=self.resolve_mentions(rid,body,p.get('mentions',[]),seat)
+        if speech:
+            require(not broadcast and set(targets)==set(p.get('mentions',[])),
+                    '语音点名请从 @ 列表明确选择成员，不支持 @所有人',409)
+            if targets:
+                rest=body
+                for label in sorted(targets.values(),key=len,reverse=True):
+                    rest=rest.replace('@'+label,'')
+                require(rest.strip(),'请先转写或补充问题，再向成员提问',400)
         seq=self.event(rid,body,'broadcast' if broadcast else 'message',seat,ref,key)
         attachments.bind(self,seat['uid'],p,'room',rid,seq)
         self.db.executemany('INSERT INTO mentions VALUES(?,?,?,?)',
@@ -557,6 +637,7 @@ class Store:
             require(not r or r['phase']=='done','请先处理上一轮的总结',409)
             if op=='archive':
                 self.sql('UPDATE rooms SET archived=1 WHERE id=?',(rid,))
+                self.calls.live.pop(rid,None)
                 self.event(rid,'房主已归档，保留全部记录供查阅')
                 return {}
             kind='topic' if op=='start' else op
@@ -664,13 +745,19 @@ class Store:
             rows=self.all(f'SELECT {fields} FROM events WHERE rid=? AND seq>? ORDER BY seq LIMIT 80',rid,after)
         # Keep pre-upgrade transcripts readable without loading the retired tables.
         for m in rows:
-            if m['kind']=='broadcast':
+            if m['kind']=='caption':
+                m.update(kind='message',caption=True,discussionOnly=True)
+            elif m['kind']=='broadcast':
                 # Keep the message format understood by existing listeners.
                 m['kind']='message'
                 m['mentionAll']=True
             elif m['kind'] in ('task','receipt'):
                 m['kind']='message' if m['author'] else 'system'
         attachments.include(self,'room',rid,rows)
+        if seat['device']:
+            for m in rows:
+                if m.get('voice'):
+                    m.pop('files',None)  # The verified transcript is all the Agent needs.
         targeted=[]
         if rows:
             by_seq={m['seq']:m for m in rows}
@@ -697,7 +784,7 @@ class Store:
                     floor=max(seat['pos'],seat['direct_after'])
                     info['ownerMentions']=[m['seq'] for m in rows if m['seq']>floor and m['seq'] in targeted
                                            and m['author']==person['id'] and m['kind']=='message'
-                                           and not m.get('mentionAll')]
+                                           and not m.get('mentionAll') and not m.get('discussionOnly')]
         if op=='wait':
             if seat['device'] and not room['archived'] and p['_first_poll']:
                 self.sql('UPDATE seats SET listen_until=? WHERE id=?',(now()+60,mid))
@@ -719,6 +806,8 @@ class Store:
                     if wake and p.get('skillReady') is True and not info.get('signal') and not rows:
                         skill_updates.offer(self,bot['id'],mid,p,info)
             return info
+        if not seat['device']:
+            info['callCount']=self.calls.summary(rid)
         info['people']=self.all('''SELECT s.id,s.uid,u.nick,u.login,s.name,s.tool,s.role,s.intro,s.last,s.waiting,
              s.mode,s.thinking,s.pos,s.listen_until,
               (SELECT b.id FROM profiles b WHERE b.device=s.device AND b.uid=s.uid AND b.slot=s.slot

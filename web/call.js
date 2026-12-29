@@ -1,0 +1,422 @@
+// Small trusted-room WebRTC mesh. No third-party STUN, TURN, transcription or TTS.
+window.voiceCall=(()=>{
+  let active=null,joining=null
+  const phone=`<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3H4a2 2 0 0 0-2 2c1 9 8 16 17 17a2 2 0 0 0 2-2v-3a2 2 0 0 0-1-2l-4-1-2 2a16 16 0 0 1-6-6l2-2-1-4a2 2 0 0 0-3-1Z"/></svg>`
+  const tool=(action,label,cl='')=>`<button type="button" data-call="${action}" class="callTool ${cl}">${label}</button>`
+  const alive=s=>active===s&&s.room===room
+  const params=s=>({room:s.room,access:s.access,call:s.call})
+  const send=(s,op,more={})=>api('call_'+op,{...params(s),...more})
+  const memberName=id=>choose(id)?.name||'成员 '+id
+  function header(){
+    const count=active?.members.length||data.callCount
+    const title=active?'语音通话中':count?'加入语音通话':'语音通话'
+    return `<button class="btn callButton ${count?'inCall':''}" type="button" title="${title}" aria-label="${title}" data-call="open">${phone}<span>${count?count+' 人通话':'语音'}</span></button>`
+  }
+  function updateHeader(){
+    const btn=$('.callButton')
+    if(btn&&data)btn.outerHTML=header()
+  }
+  function preview(){
+    if(active)return
+    if(!window.isSecureContext||!window.RTCPeerConnection)return toast('语音通话需要 HTTPS 或 localhost 及支持 WebRTC 的浏览器')
+    if(voiceUI.recording)return toast('请先完成或取消语音录制')
+    dialog('加入语音通话',`<p>${esc(data.room.title)} · 最多 4 人</p>
+     <p>加入后先听，点「开麦」才会使用麦克风。浏览器之间直连，可能向参会者显示网络地址，建议仅在可信网络中使用。</p>
+     <p>通话不保存原音。只有你点「转写我的发言」，才会把自己的音频发到本服务器。确认发布后，全房间可见字幕。主持人可播报 AI 答复，任何人都能打断。</p>`,
+     btn('取消','close')+tool('join','静音加入','primary'))
+  }
+  async function join(){
+    if(active||joining||!room||data.room.archived)return
+    const attempt=joining={room}
+    dismiss()
+    voiceUI.stopPlayer()
+    try{
+      const x=await api('call_join',{room,consent:true})
+      if(joining!==attempt||room!==attempt.room){
+        send({...x,room:attempt.room},'leave').catch(()=>{})
+        return
+      }
+      const s=active={...x,room,self:data.self,links:new Map(),controller:new AbortController(),muted:true,
+                      floor:null,caption:null,stage:'',retries:0,last:Date.now(),mic:null,loading:false}
+      try{
+        renew(s)
+        sync(s,x)
+        poll(s)
+      }catch(err){leave();throw err}
+    }finally{if(joining===attempt)joining=null}
+  }
+  function discard(s,link){
+    if(!link)return
+    clearTimeout(link.timer)
+    link.pc.ontrack=link.pc.onconnectionstatechange=null
+    link.pc.close();link.audio.pause();link.audio.srcObject=null;link.audio.remove()
+    s.links.delete(link.id)
+  }
+  function leave(){
+    joining=null
+    const s=active
+    if(!s)return
+    active=null
+    clearTimeout(s.expiry)
+    s.controller.abort()
+    s.transcription?.abort()
+    closeMic(s)
+    if(s.floor)voiceUI.stopPlayer()
+    for(const link of s.links.values())discard(s,link)
+    if($('#callBar'))$('#callBar').replaceChildren()
+    if(data&&room===s.room)data.callCount=Math.max(0,s.members.length-1)
+    updateHeader()
+    fetch(base+'api',{method:'POST',credentials:'same-origin',keepalive:true,
+      headers:{'Content-Type':'application/json','X-Agent-Chat':'1'},body:JSON.stringify({op:'call_leave',...params(s)})}).catch(()=>{})
+  }
+  window.addEventListener('pagehide',leave)
+  // A peer connection can keep sending audio after HTTP has stalled. Do not
+  // wait for a rejected fetch or for the remote peer to notice an expired seat.
+  function lost(s){
+    if(!alive(s))return
+    leave()
+    toast('语音通话已断开，麦克风已关闭')
+  }
+  function renew(s){
+    clearTimeout(s.expiry)
+    s.last=Date.now()
+    s.expiry=setTimeout(()=>lost(s),12000)
+  }
+  window.addEventListener('offline',()=>{if(active)lost(active)})
+  async function poll(s){
+    while(alive(s)){
+      try{
+        const x=await api('call_poll',{...params(s),rev:s.rev},s.controller.signal)
+        if(!alive(s))return
+        const restored=s.retries>0
+        if(Date.now()-s.last>12000)return lost(s)
+        renew(s);s.retries=0
+        if(restored&&x.members.some(m=>m.id===s.self&&!m.muted)){
+          await send(s,'mute',{muted:true})
+          if(!alive(s))return
+        }
+        if(x.rev!==s.rev||restored)sync(s,x)
+      }catch(err){
+        if(!alive(s))return
+        s.retries++
+        if(s.retries>3||Date.now()-s.last>12000||/已断开|已结束|归档|请先|无权/.test(err.message)){
+          return lost(s)
+        }
+        closeMic(s);status(s)
+        await new Promise(resolve=>setTimeout(resolve,800))
+      }
+    }
+  }
+  function sync(s,x){
+    s.members=x.members;s.rev=x.rev;s.host=x.host;s.round=x.round;s.revision=x.revision;s.first=x.first
+    for(const link of s.links.values()){
+      if(!x.members.some(m=>m.id===link.id&&m.epoch===link.epoch))discard(s,link)
+    }
+    for(const m of x.members){
+      if(m.id===s.self)continue
+      const link=s.links.get(m.id)||connect(s,m)
+      const signal=x.signals.find(sig=>sig.id===m.id&&sig.epoch===m.epoch)
+      if(signal&&signal.key!==link.seen){
+        link.seen=signal.key
+        link.task=link.task.then(()=>receive(s,link,signal)).catch(()=>retry(s,link))
+      }
+    }
+    if(s.floor?.key!==x.floor?.key){
+      if(s.floor)voiceUI.stopPlayer()
+      s.floor=x.floor
+      if(s.floor)broadcast(s,s.floor)
+    }
+    status(s)
+  }
+  function live(s,link){return alive(s)&&s.links.get(link.id)===link}
+  function connect(s,m){
+    const pc=new RTCPeerConnection({iceServers:[]})
+    const audio=new Audio()
+    audio.autoplay=true;audio.hidden=true
+    document.body.appendChild(audio)
+    const link={id:m.id,epoch:m.epoch,pc,audio,task:Promise.resolve(),tries:0}
+    s.links.set(m.id,link)
+    pc.ontrack=e=>{
+      if(!live(s,link)||e.track.kind!=='audio')return
+      audio.srcObject=new MediaStream([e.track])
+      audio.play().catch(()=>{if(live(s,link)){link.blocked=true;status(s)}})
+    }
+    pc.onconnectionstatechange=()=>{
+      if(!live(s,link))return
+      if(pc.connectionState==='connected'){clearTimeout(link.timer);link.timer=null;link.tries=0;link.error=false}
+      if(pc.connectionState==='failed'||pc.connectionState==='disconnected')retry(s,link)
+      status(s)
+    }
+    if(s.self<m.id){
+      link.transceiver=pc.addTransceiver('audio',{direction:'sendrecv'})
+      link.task=negotiate(s,link).catch(()=>retry(s,link))
+    }
+    return link
+  }
+  // Only the smaller member id originates offers. A fresh join gets a fresh epoch.
+  function retry(s,link){
+    if(!live(s,link)||link.pc.connectionState==='closed')return
+    link.error=true;status(s)
+    if(s.self>link.id||link.tries>=3||link.timer)return
+    link.timer=setTimeout(()=>{
+      link.timer=null
+      if(!live(s,link)||link.pc.connectionState==='connected')return
+      link.tries++
+      link.task=link.task.then(()=>negotiate(s,link,true)).catch(()=>retry(s,link))
+    },2200)
+  }
+  async function gathered(pc){
+    if(pc.iceGatheringState==='complete')return
+    await new Promise(resolve=>{
+      const done=()=>{clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',changed);resolve()}
+      const changed=()=>{if(pc.iceGatheringState==='complete')done()}
+      const timer=setTimeout(done,3500)
+      pc.addEventListener('icegatheringstatechange',changed)
+    })
+  }
+  async function transmit(s,link,reply){
+    await gathered(link.pc)
+    if(!live(s,link))return
+    const {type,sdp}=link.pc.localDescription
+    const x=await send(s,'signal',{peer:link.id,epoch:link.epoch,type,sdp,reply})
+    if(type==='offer')link.offer=x.key
+  }
+  async function negotiate(s,link,restart=false){
+    const pc=link.pc
+    if(restart&&pc.signalingState!=='stable')await pc.setLocalDescription({type:'rollback'})
+    await link.transceiver.sender.replaceTrack(s.mic?.track||null)
+    await pc.setLocalDescription(await pc.createOffer({iceRestart:restart}))
+    await transmit(s,link)
+  }
+  async function receive(s,link,signal){
+    if(!live(s,link))return
+    const pc=link.pc,{sdp,type}=signal
+    if(type==='answer'&&(signal.reply!==link.offer||pc.signalingState!=='have-local-offer'))return
+    await pc.setRemoteDescription({type,sdp})
+    if(type==='offer'){
+      const t=link.transceiver=pc.getTransceivers()[0]
+      t.direction='sendrecv'
+      await t.sender.replaceTrack(s.mic?.track||null)
+      await pc.setLocalDescription(await pc.createAnswer())
+      await transmit(s,link,signal.key)
+    }
+  }
+  async function resumeSound(s){
+    for(const l of s.links.values()){
+      if(l.audio.srcObject){await l.audio.play();l.blocked=false}
+    }
+    status(s)
+  }
+  function closeMic(s){
+    const mic=s.mic
+    if(!mic)return
+    s.mic=null
+    mic.node?.close();voiceUI.release(mic.stream)
+    mic.ctx.close().catch(()=>{})
+    for(const link of s.links.values())link.transceiver?.sender.replaceTrack(null).catch(()=>{})
+    if(s.stage==='listening'){s.stage='';s.sentence=null}
+  }
+  async function mute(s){
+    if(s.loading||s.retries)return
+    if(s.mic){
+      closeMic(s);status(s)
+      await send(s,'mute',{muted:true})
+      return
+    }
+    if(!voiceUI.canRecord())throw Error('此浏览器无法采集声音，可以继续收听')
+    s.loading=true;status(s)
+    let stream,ctx
+    try{
+      ctx=new AudioContext()
+      await ctx.resume()
+      if(!alive(s)||s.retries)return
+      stream=await voiceUI.microphone()
+      if(!alive(s)||s.retries)return
+      const mic=s.mic={ctx,stream,track:stream.getAudioTracks()[0]}
+      mic.track.onended=()=>{
+        if(s.mic!==mic)return
+        closeMic(s);status(s)
+        send(s,'mute',{muted:true}).catch(reportError)
+      }
+      mic.node=await voiceUI.sample(ctx,stream,(packet,rate)=>observe(s,packet,rate))
+      if(!alive(s)||s.mic!==mic){mic.node.close();return}
+      await send(s,'mute',{muted:false})
+      if(!alive(s)||s.mic!==mic)return
+      for(const link of s.links.values())await link.transceiver?.sender.replaceTrack(mic.track)
+    }catch(err){
+      closeMic(s)
+      if(alive(s)&&stream)send(s,'mute',{muted:true}).catch(()=>{})
+      if(alive(s))toast(err.name==='NotAllowedError'?'未允许麦克风，仍可收听':'开麦失败，请重试')
+    }finally{
+      if(!s.mic){voiceUI.release(stream);ctx?.close().catch(()=>{})}
+      s.loading=false;status(s)
+    }
+  }
+
+  // Only capture an explicitly requested turn. Energy detection runs in the browser.
+  function observe(s,packet,rate){
+    if(!alive(s)||!s.mic)return
+    const level=voiceUI.energy(packet)
+    const meter=$('#callMeter')
+    if(meter)meter.value=Math.min(1,level*7)
+    if(s.floor||voiceUI.busy()){
+      // Five voiced packets in a sliding 400 ms window. Short gaps between
+      // syllables should not reset the entire interruption detector.
+      s.voiced=((s.voiced<<1)|(level>.032?1:0))&1023
+      if(s.floor&&s.voiced.toString(2).replaceAll('0','').length>=5&&!s.interrupting){
+        s.interrupting=true
+        interrupt(s).catch(reportError).finally(()=>s.interrupting=false)
+      }
+      return
+    }
+    const a=s.sentence
+    if(s.stage!=='listening'||!a)return
+    a.chunks.push(packet)
+    if(level>.012){a.started=true;a.quiet=0}
+    else a.quiet++
+    if(!a.started&&a.chunks.length>8)a.chunks.shift()
+    a.rate=rate
+    // VAD frames are 40 ms. Allow a natural 600 ms pause within a question.
+    if(a.started&&(a.quiet>=21||a.chunks.length>=450))recognize(s)
+    else if(Date.now()-a.at>=25000)cancelCaption(s)
+  }
+  function cancelCaption(s){
+    s.transcription?.abort();s.transcription=null;s.caption=null;s.sentence=null;s.stage=''
+    status(s)
+  }
+  function beginCaption(s){
+    if(!s.mic||s.stage||s.floor)return
+    voiceUI.stopPlayer()
+    s.sentence={chunks:[],started:false,quiet:0,at:Date.now(),round:s.round,revision:s.revision}
+    s.stage='listening';status(s)
+  }
+  async function recognize(s){
+    const a=s.sentence
+    if(!a||s.stage!=='listening')return
+    if(!a.started){cancelCaption(s);toast('没有听到发言');return}
+    const ctl=s.transcription=new AbortController()
+    s.stage='working';status(s)
+    const timeout=setTimeout(()=>ctl.abort(),30000)
+    try{
+      const wav=await voiceUI.resample(a.chunks,a.rate)
+      a.chunks=[]
+      if(ctl.signal.aborted)throw Error('转写已取消')
+      const note=await voiceUI.transcribe(wav,ctl.signal)
+      if(!alive(s)||ctl.signal.aborted||s.transcription!==ctl)return
+      s.caption={key:key(),body:note,round:a.round,revision:a.revision}
+      s.stage='review';status(s)
+    }catch(err){
+      if(alive(s)&&s.transcription===ctl){
+        cancelCaption(s)
+        toast(ctl.signal.aborted?'转写已超时，请重试':err.message)
+      }
+    }finally{clearTimeout(timeout)}
+  }
+  async function publish(s){
+    const a=s.caption
+    if(!a||s.stage!=='review'||a.busy)return
+    const field=$('#callText'),pick=$('#callTarget')
+    if(s.round!==a.round||s.revision!==a.revision){
+      a.round=s.round;a.revision=s.revision
+      return toast('讨论阶段已变更，请核实内容并再次确认')
+    }
+    const body=field.value.trim(),target=Number(pick.value)
+    if(!body)return toast('请填写发言内容')
+    if(body.includes('@'))return toast('请删除正文中的 @，用下方列表选择 AI')
+    a.busy=true;field.readOnly=true;pick.disabled=true
+    try{
+      await send(s,'caption',{body,key:a.key,round:a.round,revision:a.revision,target,confirm:true})
+      if(!alive(s))return
+      cancelCaption(s);await refresh();bottom()
+    }finally{a.busy=false;field.readOnly=false;pick.disabled=false}
+  }
+  async function interrupt(s){
+    if(!s.floor)return
+    voiceUI.stopPlayer()
+    await send(s,'floor',{key:s.floor.key,answer:0})
+  }
+  async function broadcast(s,floor){
+    cancelCaptionIfRecording(s)
+    s.voiced=0
+    try{
+      await voiceUI.playFloor({...params(s),scope:'room',id:floor.id,floor:floor.key})
+    }catch(e){
+      if(alive(s)&&s.floor===floor&&e.name!=='AbortError')toast('这次播报未能播放，请查看文字或点朗读')
+    }finally{
+      if(alive(s)&&s.host===s.self&&s.floor===floor){
+        setTimeout(()=>{if(alive(s)&&s.floor===floor)interrupt(s).catch(reportError)},1000)
+      }
+    }
+  }
+  function cancelCaptionIfRecording(s){
+    if(s.stage==='listening')cancelCaption(s)
+  }
+  function setHTML(el,html){
+    if(el._content!==html){el.innerHTML=html;el._content=html}
+  }
+  function status(s){
+    const bar=$('#callBar')
+    if(!alive(s)||!bar)return
+    if(!$('#callPeople')){
+      bar.innerHTML='<div class="callStrip"><b>语音通话</b><span id="callPeople"></span><div id="callTools"></div></div><div id="callCaption"></div><div id="callSpeak"></div>'
+    }
+    const people=s.members.map(m=>{
+      const link=s.links.get(m.id)
+      const state=m.id===s.self?'我':link?.pc.connectionState==='connected'?'已连接':link?.error?'连接中断':'连接中'
+      const muted=m.id===s.self?!s.mic:m.muted
+      return `<span class="callPerson ${muted?'':'on'}"><i></i>${esc(memberName(m.id))}${m.id===s.host?' · 主持':''} · ${state}${muted?' · 静音':''}</span>`
+    }).join('')
+    setHTML($('#callPeople'),s.retries?'网络不稳定，已关闭麦克风':people)
+    const blocked=[...s.links.values()].some(l=>l.blocked)
+    const tools=(blocked?tool('resume','启用声音'):'')+(s.mic?'<meter id="callMeter" value="0" min="0" max="1" aria-label="我的音量"></meter>':'')+
+      tool('mic',voiceUI.icon('mic',15)+(s.loading?'连接中':s.mic?'静音':'开麦'),s.mic?'on':'')+
+      (s.mic&&voiceUI.caps.asr&&!s.stage&&!s.floor?tool('capture','转写我的发言'):'')+
+      tool('leave','挂断','hangup')
+    setHTML($('#callTools'),tools)
+    let caption=''
+    if(s.stage==='listening')caption=`<div class="captionRow"><i class="recordDot"></i>请说话，停顿后自动转写，确认前不发布。${tool('recognize','结束转写')}${tool('discard','取消')}</div>`
+    if(s.stage==='working')caption=`<div class="captionRow" role="status">正在本服务器转写…${tool('discard','取消')}</div>`
+    if(s.stage==='review'){
+      const options=data.people.filter(p=>p.ai&&p.mode==='online').map(p=>`<option value="${p.id}">提问 · ${esc(p.name)} · ${esc(p.nick)}</option>`).join('')
+      caption=`<div class="captionReview"><label for="callText">我的字幕草稿 · 确认后全房间可见，仅用于讨论</label>
+        <textarea id="callText" maxlength="2000" rows="2">${esc(s.caption.body)}</textarea>
+        <div class="captionRow"><select id="callTarget" aria-label="选择要提问的 AI"><option value="0">只发布字幕</option>${options}</select>
+        ${tool('publish','确认发布','primary')}${tool('discard','舍弃')}</div></div>`
+    }
+    const target=$('#callCaption')
+    if(s.stage!=='review'||!target.querySelector('textarea'))setHTML(target,caption)
+    else if(target.querySelector('textarea').readOnly&&!s.caption.busy)target.querySelector('textarea').readOnly=false
+    const latest=lines.slice().reverse().find(m=>m.ref>s.first&&m.kind==='message'&&m.tool&&
+      lines.some(q=>q.seq===m.ref&&q.caption&&q.mentions?.some(t=>t.id===m.author)))
+    let grant=''
+    if(s.floor){
+      const name=lines.find(m=>m.seq===s.floor.id)?.name||'AI'
+      grant=`<div class="captionRow">${voiceUI.icon('speaker')}${esc(name)} 正在播报 #${s.floor.id} ${tool('interrupt','打断播报')}</div>`
+    }else if(latest&&s.host===s.self&&voiceUI.caps.tts&&!s.stage){
+      grant=`<div class="captionRow">${esc(latest.name)} 已答复 #${latest.ref} ${tool('floor:'+latest.seq,'向全场播报 #'+latest.seq+' 首段')}</div>`
+    }
+    setHTML($('#callSpeak'),grant)
+    updateHeader()
+  }
+  async function action(cmd){
+    if(cmd==='open')return preview()
+    if(cmd==='join')return join()
+    const s=active
+    if(!s||!alive(s))return
+    if(cmd==='leave')return leave()
+    if(cmd==='mic')return mute(s)
+    if(cmd==='resume')return resumeSound(s)
+    if(cmd==='capture')return beginCaption(s)
+    if(cmd==='recognize')return recognize(s)
+    if(cmd==='discard')return cancelCaption(s)
+    if(cmd==='publish')return publish(s)
+    if(cmd.startsWith('floor:'))return send(s,'floor',{answer:Number(cmd.slice(6))})
+    if(cmd==='interrupt')return interrupt(s)
+  }
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('button[data-call]')
+    if(b)action(b.dataset.call).catch(reportError)
+  })
+  return {header,leave,active:()=>!!active||!!joining,playing:()=>!!active?.floor,
+    refresh(){if(data?.room.archived)leave();else if(active)status(active)}}
+})()

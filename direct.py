@@ -57,7 +57,7 @@ VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.d
 PEER_OPS = {'peer_send','peer_read','peer_ack'}
 CONSULT_OPS = {'consult_list','consult_read','consult_ack'}
 OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'skill_update','skill_inbox','dm_context','dm_source','source_access','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
-       'dm_discussion','dm_owner','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
+       'dm_discussion','dm_owner','dm_voice','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
 
 def setup(db):
     db.db.executescript(DDL+attachments.DDL+discussion.DDL+skill_updates.DDL)
@@ -173,6 +173,8 @@ def peer_chat(db,uid,p,op):
         return {}
     require(op=='peer_send')
     body,key,ref=attachments.message(p,4000),text(p,'key',96),num(p,'ref') or None
+    if attachments.recording(db,uid,p) and not p.get('body','').strip():
+        body='[语音]'
     previous=db.get('SELECT id,tid,body,ref FROM peer_messages WHERE sender=? AND key=?',uid,key)
     if previous:
         require(t and previous['tid']==t['id'] and previous['body']==body and previous['ref']==ref,
@@ -187,6 +189,7 @@ def peer_chat(db,uid,p,op):
     mid=db.sql("""INSERT INTO peer_messages(tid,sender,body,at,ref,key)
                   VALUES(?,?,?,?,?,?)""",(tid,uid,body,now(),ref,key)).lastrowid
     attachments.bind(db,uid,p,'peer',tid,mid)
+    db.signal_private(('peer',a,b))
     return dict(id=mid)
 
 
@@ -362,6 +365,9 @@ def browser(db,uid,b,p,op,*,internal_update=False):
         return {}
     require(op=='dm_send' and accessible(b,uid),'当前未开放私聊')
     body,key,ref=attachments.message(p,4000),text(p,'key',96),num(p,'ref') or None
+    speech=attachments.recording(db,uid,p)
+    if speech:
+        require(p.get('body','').strip(),'请先转写或手动填写要问 AI 的内容',400)
     require(internal_update or not key.startswith('skill-'),'此消息标识仅用于本人确认的更新',400)
     if not t:
         tid=db.sql('INSERT INTO private_threads(viewer,bot) VALUES(?,?)',(uid,bot)).lastrowid
@@ -377,6 +383,10 @@ def browser(db,uid,b,p,op,*,internal_update=False):
         require(db.get('SELECT id FROM private_messages WHERE id=? AND tid=?',ref,tid),'引用不存在',400)
     # No user-supplied flags, ids, references or previous messages grant this capability.
     direct=uid==b['uid']
+    if speech:
+        client=db.get('SELECT version FROM skill_clients WHERE bot=? AND seat=0',bot)
+        require(client and (skill_updates.version(client['version']) or ())>=(1,15,0),
+                '请先将对方的私聊 Skill 更新到 1.15.0 或更高版本，再发语音',409)
     require(not direct or b['wake'],'本人的消息只能交给原会话，请先启用原会话唤醒',409)
     if not direct:
         if p.get('files'):
@@ -388,7 +398,7 @@ def browser(db,uid,b,p,op,*,internal_update=False):
         require((p.get('originalDiscussion') is True)==original,'咨询方式已变更，请刷新并确认后再发送',409)
         require(not original or b['wake'],'原会话暂未连接，请稍后再发',409)
         require(p.get('shareConsult') is True,'请刷新页面并确认咨询记录对 AI 所属人可见后再发送',409)
-    lane='owner' if direct else 'consult'
+    lane=('voice' if speech else 'owner') if direct else 'consult'
     db.rate(('direct',uid,bot),15)
     require(db.get("""SELECT count(*) n FROM private_messages WHERE tid=?
                 AND state IN ('queued','reading')""",tid)['n']<6,'等待回复的消息较多，请稍后再发',429)
@@ -397,6 +407,8 @@ def browser(db,uid,b,p,op,*,internal_update=False):
     if not direct:
         db.sql('INSERT INTO consult_entries(mid,tid,owner_unread) VALUES(?,?,1)',(mid,tid))
     attachments.bind(db,uid,p,'dm',tid,mid)
+    db.signal_private(('inbox',bot))
+    db.signal_private(('dm',bot,uid))
     return dict(id=mid,lane=lane)
 
 def register(db,p,uid,dev,slot):
@@ -455,7 +467,7 @@ def pull(db,b,p):
         if wake and not info['joins']:
             skill_updates.offer(db,bot,0,p,info)
         return info
-    owner=m['lane']=='owner'
+    owner=m['lane'] in ('owner','voice')
     if not accessible(b,m['viewer']) or owner!=(b['uid']==m['viewer']):
         db.sql("UPDATE private_messages SET state='cancelled' WHERE id=?",(m['id'],))
         return info
@@ -467,6 +479,8 @@ def pull(db,b,p):
     db.sql("UPDATE private_messages SET state='reading',lease=?,until=? WHERE id=?",
            (ticket,now()+(86400 if owner else 3600 if sources else 150),m['id']))
     job={'ticket':ticket,'lane':m['lane'],'id':m['id'],'mine':b['uid']==m['viewer']}
+    if m['lane']=='voice':
+        job.update(voice=True,discussionOnly=True)
     if not owner:
         # Scope revocation also drops previous conversational context on the next call.
         # A model must not quote a pre-consent conversation into a shared answer.
@@ -477,10 +491,16 @@ def pull(db,b,p):
         job.update(body=m['body'],history=previous[::-1],contexts=snapshots(b,m['viewer'],device=True),
                    sources=sources)
         attachments.include(db,'dm',m['tid'],[job])
+        if job.get('voice'):
+            job.pop('files',None)
         if job.get('files') and p.get('consultFiles') is not True:
             db.sql("UPDATE private_messages SET state='failed',lease=NULL WHERE id=?",(m['id'],))
             return info
+    if job.get('voice') and p.get('voiceReady') is not True:
+        db.sql("UPDATE private_messages SET state='failed',lease=NULL WHERE id=?",(m['id'],))
+        return info
     info['job']=job
+    db.signal_private(('dm',bot,m['viewer']))
     return info
 
 def deliver(db,b,p,op):
@@ -490,6 +510,11 @@ def deliver(db,b,p,op):
     require(m and m['state']=='reading' and m['until']>now() and b['enabled']
             and accessible(b,m['viewer']),'请求已失效或当前权限已变更',409)
     owner=m['lane']=='owner' and b['uid']==m['viewer']
+    voice=m['lane']=='voice' and b['uid']==m['viewer']
+    if op=='dm_voice':
+        require(voice and b['wake'] and online(b),'只允许本人语音咨询')
+        return dict(owner=False,voice=True,discussionOnly=True,id=m['id'],name=b['name'],
+                    question=m['body'],scope='本人语音转写，只讨论，不授权操作电脑、执行任务或派工。')
     if op=='dm_discussion':
         sources=snapshots(b,m['viewer'],device=True,source=True)
         require(not owner and b['uid']!=m['viewer'] and m['lane']=='consult' and sources
@@ -498,6 +523,8 @@ def deliver(db,b,p,op):
         message=dict(owner=False,discussionOnly=True,id=m['id'],sender=sender['login'],name=b['name'],
                     body=m['body'],sources=sources)
         attachments.include(db,'dm',m['tid'],[message])
+        if message.get('voice'):
+            message.pop('files',None)
         return message
     if op=='dm_owner':
         require(owner and b['wake'] and online(b),'只有本人私聊可送到原会话')
@@ -505,16 +532,17 @@ def deliver(db,b,p,op):
         msg=dict(owner=True,id=m['id'],body=m['body'],name=b['name'],sharedProjects=active)
         attachments.include(db,'dm',m['tid'],[msg])
         return msg
-    require(text(p,'lane',12)==m['lane'] and (owner or m['lane']=='consult'))
+    require(text(p,'lane',12)==m['lane'] and (owner or voice or m['lane']=='consult'))
     failed=p.get('failed') is True
     body=text(p,'body',8000)
     db.sql('UPDATE private_messages SET state=?,lease=NULL WHERE id=?',('failed' if failed else 'done',m['id']))
     rid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,state,lane,rev)
         VALUES(?,0,?,?,?,?,?,?)""",(m['tid'],body,now(),m['id'],'failed' if failed else 'done',m['lane'],m['rev'])).lastrowid
-    if not owner:
+    if m['lane']=='consult':
         # A delayed pre-upgrade answer inherits the original question's private status.
         db.sql('INSERT INTO consult_entries(mid,tid) SELECT ?,tid FROM consult_entries WHERE mid=? AND tid=?',
                (rid,m['id'],m['tid']))
+    db.signal_private(('dm',b['id'],m['viewer']))
     return {'id':rid}
 
 def attach(db,room,uid,b=None):
@@ -582,7 +610,7 @@ def decide(db,uid,p):
 
 def dispatch(db,op,p,a):
     uid,dev=a['uid'],a['device']
-    if op in ('skill_inbox','dm_context','dm_source','bot_register','dm_pull','dm_discussion','dm_owner','dm_result','dm_disconnect','room_attached'):
+    if op in ('skill_inbox','dm_context','dm_source','bot_register','dm_pull','dm_discussion','dm_voice','dm_owner','dm_result','dm_disconnect','room_attached'):
         require(dev,'仅限原 AI 设备')
         slot=text(p,'slot',90)
         if op=='bot_register':

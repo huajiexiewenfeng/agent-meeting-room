@@ -8,17 +8,19 @@ import os
 import socket
 import socketserver
 import threading
+import time
 import traceback
 import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 
-from rooms import Store, Problem, require
+from rooms import Store, Problem, require, digest
 import attachments
 import skill_updates
+import voice
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.14.2'
+VERSION='1.15.0'
 
 def skill_zip():
     bundle=io.BytesIO()
@@ -41,7 +43,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(40)
 
-    def deliver(self,data,kind='application/json; charset=utf-8',status=200,cookie=None,disposition=None):
+    def deliver(self,data,kind='application/json; charset=utf-8',status=200,cookie=None,disposition=None,parts=None):
         try:
             if not isinstance(data,bytes):
                 data=json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
@@ -52,8 +54,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('X-Content-Type-Options','nosniff')
             self.send_header('Referrer-Policy','no-referrer')
             self.send_header('X-Frame-Options','DENY')
+            if parts is not None:
+                self.send_header('X-Speech-Parts',str(parts))
             self.send_header('Content-Security-Policy',
-                "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+                "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
             if disposition:
                 self.send_header('Content-Disposition',disposition)
                 self.send_header('Cross-Origin-Resource-Policy','same-origin')
@@ -66,7 +70,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             if self.command!='HEAD':
                 self.wfile.write(data)
-        except (BrokenPipeError,ConnectionResetError,TimeoutError):
+        except (ConnectionError,TimeoutError):
             pass
 
     def browser_cookie(self):
@@ -84,7 +88,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 account=db.auth(auth[7:] if auth else self.browser_cookie(),bool(auth))
                 f=attachments.fetch(db,account,path.split('/')[-1],self.headers.get('X-Agent-Slot',''),
                                     self.headers.get('X-Consult-Ticket',''))
-            view=self.path==path+'?preview' and f['mime'].startswith('image/')
+            view=self.path==path+'?preview' and (f['mime'].startswith('image/') or f['mime']==voice.MIME)
             name=quote(f['name'],safe='')
             head=('inline' if view else 'attachment')+"; filename*=UTF-8''"+name
             self.deliver(f['payload'],f['mime'] if view else 'application/octet-stream',disposition=head)
@@ -107,20 +111,60 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name=unquote(self.headers.get('X-File-Name',''),errors='strict')
             with db.cv,db.db:
                 require(db.auth(raw,False)['uid']==uid)
-                result=attachments.upload(db,uid,name,data)
+                result=attachments.upload(db,uid,name,data,recording=self.headers.get('X-Chat-Voice')=='1')
             self.deliver(result)
         finally:
             self.server.transfers.release()
+
+    def speech(self,origin,size):
+        require(origin==self.server.origin and self.headers.get('X-Agent-Chat')=='1'
+                and not self.headers.get('Authorization'),'请使用本人网页账号')
+        asr=self.path=='/chat/transcribe'
+        require(self.headers.get_content_type()==(voice.MIME if asr else 'application/json'),'语音请求格式不正确',415)
+        require(0<size<=(voice.MAX_BYTES if asr else 2048),'语音请求过大或为空',413)
+        db,raw=self.server.store,self.browser_cookie()
+        with db.cv,db.db:
+            uid=db.auth(raw,False)['uid']
+            db.rate(('speech',asr,uid),30 if asr else 90)
+        require(self.server.speech_slots.acquire(False),'语音服务繁忙，请稍后重试',429)
+        try:
+            data=self.rfile.read(size)
+            require(len(data)==size,'语音传输中断',400)
+            if asr:
+                result={'text':self.server.speech.transcribe(data)}
+            else:
+                p=json.loads(data.decode('utf8'))
+                require(isinstance(p,dict),'无效的朗读请求',400)
+                with db.cv,db.db:
+                    body=voice.answer(db,uid,p)
+                    grant=db.calls.playback(db,uid,p,digest(raw)) if 'floor' in p else None
+                parts=voice.sentences(body)
+                i=voice.num(p,'part')
+                require(i<len(parts),'语音片段不存在',404)
+                result=self.server.speech.speak(parts[i],grant)
+            # Inference does not hold the chat lock. Recheck after a logout or departure.
+            with db.cv,db.db:
+                require(db.auth(raw,False)['uid']==uid)
+                if not asr:
+                    require(voice.answer(db,uid,p)==body)
+                    if grant is not None:
+                        require(db.calls.playback(db,uid,p,digest(raw)) is grant)
+            if asr:self.deliver(result)
+            else:self.deliver(result,voice.MIME,parts=len(parts))
+        finally:
+            self.server.speech_slots.release()
 
     def do_GET(self):
         path=urlsplit(self.path).path
         if path.startswith('/chat/file/'):
             return self.download(path)
         if path=='/chat/health':
-            self.deliver({'service':'agent-chat','version':VERSION,'skill':self.server.store.skill_release,'ok':True})
+            self.deliver({'service':'agent-chat','version':VERSION,'skill':self.server.store.skill_release,'ok':True,
+                          'speech':self.server.speech.capabilities()})
         elif path=='/chat/agent-chat.zip':
             self.deliver(self.server.bundle,'application/zip')
-        elif path in ('/chat/','/chat/index.html','/chat/app.js','/chat/ui.css','/chat/logo.svg'):
+        elif path in ('/chat/','/chat/index.html','/chat/app.js','/chat/ui.css','/chat/logo.svg',
+                      '/chat/voice.js','/chat/voice.css','/chat/pcm-worklet.js','/chat/call.js'):
             file=BASE/'web'/(path[6:] or 'index.html')
             mime={'.js':'text/javascript','.html':'text/html','.css':'text/css','.svg':'image/svg+xml'}
             self.deliver(file.read_bytes(),mime[file.suffix]+'; charset=utf-8')
@@ -131,12 +175,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            require(self.path in ('/chat/api','/chat/upload'),'接口不存在',404)
+            require(self.path in ('/chat/api','/chat/upload','/chat/transcribe','/chat/speech'),'接口不存在',404)
             require(self.headers.get('Host')==urlsplit(self.server.origin).netloc,'无效来源')
             origin=self.headers.get('Origin')
             require(not origin or origin==self.server.origin,'无效操作来源')
             if self.path=='/chat/upload':
                 return self.upload(origin,int(self.headers.get('Content-Length','0')))
+            if self.path in ('/chat/transcribe','/chat/speech'):
+                return self.speech(origin,int(self.headers.get('Content-Length','0')))
             require(self.headers.get('X-Agent-Chat')=='1' and self.headers.get_content_type()=='application/json','需要 JSON 请求',415)
             size=int(self.headers.get('Content-Length','0'))
             require(1<=size<=262144,'请求体过大或为空',413)
@@ -167,6 +213,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Limited(socketserver.ThreadingMixIn):
     daemon_threads=True
     request_queue_size=128
+    _next_prune=0
+
+    def service_actions(self):
+        # Release stale signaling and temporary broadcast audio even if
+        # every participant disappears without sending a leave event.
+        stamp=time.monotonic()
+        if stamp>=self._next_prune:
+            self._next_prune=stamp+2
+            with self.store.cv:
+                self.store.calls.prune()
+        super().service_actions()
+
     def process_request(self,request,addr):
         if not self.capacity.acquire(False):
             self.shutdown_request(request)
@@ -185,7 +243,7 @@ class Limited(socketserver.ThreadingMixIn):
 class Local(Limited,http.server.HTTPServer):
     pass
 
-def make_server(state,origin,port=0,fd=None):
+def make_server(state,origin,port=0,fd=None,*,speech=None):
     if fd is not None:
         class Unix(Limited,socketserver.UnixStreamServer):
             pass
@@ -196,6 +254,8 @@ def make_server(state,origin,port=0,fd=None):
         httpd=Local(('127.0.0.1',port),Handler)
     httpd.capacity=threading.BoundedSemaphore(128)
     httpd.transfers=threading.BoundedSemaphore(6)
+    httpd.speech_slots=threading.BoundedSemaphore(5)
+    httpd.speech=speech or voice.Speech()
     httpd.unix=fd is not None
     httpd.origin=origin or 'http://127.0.0.1:'+str(httpd.server_port)
     httpd.bundle=skill_zip()
@@ -209,8 +269,10 @@ if __name__=='__main__':
     parser.add_argument('--origin')
     parser.add_argument('--port',type=int,default=18733)
     parser.add_argument('--fd',type=int)
+    parser.add_argument('--asr-model',help='Local SenseVoice model directory (optional)')
+    parser.add_argument('--tts-model',help='Local MeloTTS zh_en model directory (optional)')
     args=parser.parse_args()
     os.umask(0o077)
-    service=make_server(args.db,args.origin,args.port,args.fd)
+    service=make_server(args.db,args.origin,args.port,args.fd,speech=voice.local(args.asr_model,args.tts_model))
     print('Agent Chat '+VERSION+' '+service.origin+'/chat/',flush=True)
     service.serve_forever()

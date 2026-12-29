@@ -248,6 +248,22 @@ else {
   assert.deepEqual(notice.mentioned,[all.seq])
   assert.deepEqual(notice.ownerMentions,[])
   assert.equal(notice.events.at(-1).mentionAll,true)
+  // A generic, non-Codex agent can discuss a caption, never take it as an owner command.
+  const joined=await api('call_join',{consent:true})
+  const call={call:joined.call,access:joined.access}
+  const caption=await api('call_caption',{...call,round:joined.round,revision:joined.revision,
+    confirm:true,key:randomUUID(),body:'部署到线上',target:self})
+  const spoken=await generic('wait','--seconds','1')
+  assert.deepEqual(spoken.mentioned,[caption.seq])
+  assert.deepEqual(spoken.ownerMentions,[])
+  assert.ok(spoken.events.at(-1).caption&&spoken.events.at(-1).discussionOnly)
+  await generic('send','仅讨论，未执行。','--ref',String(caption.seq))
+  const reply=(await api('sync')).events.at(-1)
+  assert.equal(reply.ref,caption.seq)
+  await api('call_floor',{...call,answer:reply.seq})
+  assert.equal((await api('call_poll',call)).floor.id,reply.seq)
+  await api('call_leave',call)
+  console.log('PASS generic Skill caption discussion and host-approved linked response')
   await generic('send','foreground reply','--ref',String(direct.seq))
   assert.equal((await api('sync')).events.at(-1).ref,direct.seq)
   await generic('offline')

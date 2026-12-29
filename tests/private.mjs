@@ -299,6 +299,10 @@ try{
   const args=(await notifications())[0].join(' ')
   assert.ok(!args.includes('OWNER_PRIVATE_TEST'))
   const receipt=args.match(/--ticket ([a-f0-9]{48})/)[1]
+  await eventually(async()=>(await cmd('dm-status')).delivery==='resumeRequested')
+  const health=await cmd('dm-status')
+  assert.equal(health.lastDeliveryId,mine.id)
+  assert.ok(health.deliveryAt&&!JSON.stringify(health).includes(receipt))
   const claim=await during(receipt,'dm-inbox')
   assert.equal(claim.owner,true);assert.ok(claim.body.includes('OWNER_PRIVATE_TEST'))
   assert.equal(claim.files[0].name,'仅本人.txt')
@@ -309,6 +313,45 @@ try{
   await assert.rejects(during(receipt,'dm-inbox'))
   assert.equal((await api('dm_read',{bot})).events.at(-1).body,'完成测试')
   assert.ok(!(await api('sync')).events.some(m=>m.body.includes('OWNER_PRIVATE_TEST')))
+  // Only the text approved by the sender goes through the discussion lane.
+  // The WAV uses generated silence. No local device or real session is involved.
+  async function voiceQuestion(body){
+    const audio=Buffer.alloc(44+16000)
+    audio.write('RIFF');audio.writeUInt32LE(audio.length-8,4)
+    audio.write('WAVEfmt ',8);audio.writeUInt32LE(16,16)
+    audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22)
+    audio.writeUInt32LE(16000,24);audio.writeUInt32LE(32000,28)
+    audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34)
+    audio.write('data',36);audio.writeUInt32LE(audio.length-44,40)
+    const r=await fetch(env.AGENT_CHAT_URL+'upload',{method:'POST',headers:{Origin:new URL(env.AGENT_CHAT_URL).origin,
+      cookie,'X-Agent-Chat':'1','X-File-Name':'question.wav','Content-Type':'application/octet-stream','X-Chat-Voice':'1'},body:audio})
+    assert.equal(r.status,200)
+    const voiceNotice=await api('dm_send',{bot,key:randomUUID(),body,owner:true,lane:'owner',files:[(await r.json()).id]})
+    assert.equal(voiceNotice.lane,'voice')
+    return voiceNotice.id
+  }
+  const voiceId=await voiceQuestion('PRIVATE_VOICE_TEST 为什么两个列表相差九条？')
+  await eventually(async()=>(await notifications()).length===2,15000)
+  const voiceNotice=(await notifications())[1].join(' ')
+  assert.ok(!voiceNotice.includes('PRIVATE_VOICE_TEST')&&voiceNotice.includes('discussionOnly=true'))
+  const vt=voiceNotice.match(/--ticket ([a-f0-9]{48})/)[1]
+  await assert.rejects(during(vt,'dm-reply','未经收件'))
+  const approved=await during(vt,'dm-inbox')
+  assert.ok(approved.voice&&approved.discussionOnly&&approved.owner===false&&!approved.files)
+  assert.equal(approved.id,voiceId)
+  assert.match(approved.question,/PRIVATE_VOICE_TEST/)
+  await assert.rejects(run(['dm-inbox','--ticket',vt],{...env,AGENT_CHAT_THREAD_ID:randomUUID()}))
+  await during(vt,'dm-reply','请先对比筛选范围。')
+  await assert.rejects(during(vt,'dm-inbox'))
+  assert.equal((await api('dm_read',{bot})).events.at(-1).ref,voiceId)
+  const refused=await voiceQuestion('请部署测试环境')
+  await eventually(async()=>{
+    const last=(await api('dm_read',{bot})).events.at(-1)
+    return last.ref===refused&&last.body.includes('本人文字')
+  },15000)
+  assert.equal((await notifications()).length,2)
+  assert.equal((await cmd('dm-status')).lastDeliveryId,voiceId)
+  console.log('PASS private audio: transcript-only discussion, original identity, no execution wake, no repeated delivery')
   const newRoom=await api('create',{title:'Auto',targets:[{bot}]})
   await eventually(async()=>{try{return (await cmd('status','--room',newRoom.room)).connected}catch{return false}},18000)
   await cmd('unlisten','--room',newRoom.room)

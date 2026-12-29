@@ -1,0 +1,69 @@
+.voiceButton[aria-expanded=true],.voiceButton:hover{background:var(--tint);color:var(--strong)}
+.voicePanel{margin:3px 0 9px;padding:11px 13px;border:1px solid #d9ddfb;background:#f6f7ff;border-radius:12px;color:var(--ink)}
+.voicePanel small,.voiceWarn,.voiceCard small{display:block;font-size:12px;line-height:1.65;color:var(--sub)}
+.voicePanel>small,.voiceWarn{margin-top:7px}
+.voiceWarn{color:#a93a32}
+.voiceRow,.voicePlayer,.voiceTool,.voiceSpeak,.voicePlayer button{display:flex;align-items:center;gap:8px}
+.voiceRow{flex-wrap:wrap;min-height:32px}
+.voiceRow b{font-size:13px}
+.voiceRow .voiceCancel{margin-left:auto;color:var(--sub)}
+.voiceRow .voiceCancel:hover{background:#fff;color:#a33}
+.voiceTool{font-size:13px;background:white;border:1px solid #d8dff3;color:var(--strong);padding:6px 11px;gap:6px;min-height:32px}
+.voiceTool.solid{background:var(--blue);border-color:var(--blue);color:white}
+.voiceTool:hover{box-shadow:0 2px 6px #433bb423}
+.voiceRow meter{flex:1;min-width:42px;height:13px;max-width:220px}
+.voiceRow time,.voicePlayer time{font-variant-numeric:tabular-nums;font-size:12px}
+.recordDot{height:9px;width:9px;border-radius:50%;background:#e34754;box-shadow:0 0 0 4px #fbe1e6}
+#composer .voicePanel textarea.voiceText{box-sizing:border-box;display:block;width:100%;height:calc(3em + 18px);min-height:calc(3em + 18px);max-height:112px;resize:vertical;margin:8px 0 2px;border:1px solid #dae0f0;border-radius:7px;font-size:14px;line-height:1.5;padding:7px 9px;background:#fff;color:var(--ink)}
+#composer .voicePanel textarea.voiceText:focus{outline:2px solid #afaaff}
+.voiceCard{max-width:100%;display:grid;gap:4px;margin:3px 0}
+.voiceCard small{margin-left:5px}
+.voicePlayer{flex:1;min-width:150px;max-width:min(260px,100%);border-radius:22px;background:var(--tint);padding:5px 12px 5px 6px;gap:10px;color:var(--strong);white-space:nowrap}
+.voiceCard .voicePlayer{width:min(233px,55vw);max-width:100%}
+.voiceRow .voicePlayer,.dmLine.out .voicePlayer{background:#fff;border:1px solid #d4d8f4}
+.voicePlayer button{height:28px;width:28px;flex:none;justify-content:center;background:var(--blue);color:#fff;border-radius:50%}
+.voicePlayer input[type=range]{flex:1;min-width:0;width:90px;accent-color:var(--blue);height:22px;border:none;background:none;cursor:pointer;padding:0;box-shadow:none;margin:0}
+.voicePlayer.voiceActive{box-shadow:0 0 0 2px #c0bcfa}
+.voiceSpeak{width:fit-content;gap:5px;color:var(--sub);background:transparent;margin:5px 0 0 -3px;padding:3px 6px;font-size:12px;border-radius:6px}
+.voiceSpeak:hover{color:var(--blue);background:var(--tint)}
+.voiceSpeak svg{flex:none}
+.callButton.inCall{background:var(--mint-light);border-color:#bceadd;color:#026c56}
+#callBar{flex:none;background:#f2f8fb;border-bottom:1px solid #dbe9f1;padding:10px clamp(12px,2.2vw,38px);max-height:37svh;overflow:auto}
+#callBar:empty{display:none}
+.callStrip,#callPeople,#callTools,.captionRow,.callTool,.callPerson{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.callStrip>b{font-size:13px;color:#115a5c}
+#callPeople{flex:1 1 190px;gap:5px}
+.callPerson{background:#fff;border-radius:7px;padding:3px 7px;gap:5px;font-size:12px;color:var(--sub);max-width:100%;overflow-wrap:anywhere}
+.callPerson i{width:7px;height:7px;border-radius:50%;background:#b4bdcc}
+.callPerson.on{color:#096754}
+.callPerson.on i{background:#0ab182}
+#callMeter{max-width:55px;height:12px}
+.callTool{gap:4px;justify-content:center;padding:7px 11px;min-height:32px;border:1px solid #dbe3ed;background:#fff;color:#264361;font-size:13px;font-weight:500}
+.callTool:hover{border-color:#9d9be5;color:#33229f}
+.callTool.primary{color:white;background:var(--blue);border-color:transparent}
+.callTool.hangup{color:#bc2e46;background:#fff0f3;border-color:#ffd3db}
+.callTool.on{color:#006957;border-color:#93d8c3}
+.captionReview,.captionRow{margin-top:9px;color:var(--sub);font-size:13px}
+.captionReview textarea{display:block;resize:vertical;border:1px solid #d8e3ec;color:var(--ink);padding:7px 10px;background:white;border-radius:8px;margin-top:4px;width:100%;max-height:96px}
+.captionReview select{max-width:min(100%,340px);font-size:13px;margin-right:auto;padding:5px 9px;height:34px}
+.captionTag{margin-right:7px;font-weight:500;color:#08735b;padding:3px 6px;background:var(--mint-light);border-radius:6px;font-size:12px}
+@media(max-width:600px){
+ .top .actions .callButton{padding-inline:6px}
+ .callStrip{gap:5px}
+ .callStrip>b{display:none}
+ #callBar{padding:8px 12px}
+ #callTools{gap:4px}
+ .callTool{padding:6px 8px}
+ .captionReview select{max-width:48%}
+ .captionReview textarea{font-size:16px}
+ .edit .voicePanel{padding:9px;margin:2px 0 6px}
+ .voiceRow{gap:6px}
+ .voiceRow .voicePlayer{flex:1 1 100%;max-width:none}
+ .voiceRow .voiceTool{min-height:35px}
+ .voicePanel>small{line-height:1.45}
+ .voiceRow>small{font-size:11px}
+ #composer .voicePanel textarea.voiceText{font-size:16px}
+ .voicePanel .voiceRow meter{max-width:66px}
+ .edit .tools:has(.voiceButton){gap:1px}
+ .edit .tools:has(.voiceButton) .scopeHint{display:none}
+}

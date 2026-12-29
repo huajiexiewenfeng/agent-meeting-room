@@ -1,6 +1,7 @@
 """Private uploads. Every attachment is joined to a specific message on send."""
 import re
 import secrets
+import voice
 from rooms import now, text, require
 
 LIMIT=10*1024*1024
@@ -18,7 +19,7 @@ CREATE TABLE IF NOT EXISTS attachments(
 """
 
 def mime_type(buf):
-    # The browser may inline raster images only, never user-supplied HTML or SVG.
+    # Inline only raster images and the strictly checked voice format below.
     if buf.startswith(b'\x89PNG\r\n\x1a\n'):return 'image/png'
     if buf.startswith(b'\xff\xd8\xff'):return 'image/jpeg'
     if buf[:6] in (b'GIF87a',b'GIF89a'):return 'image/gif'
@@ -26,7 +27,7 @@ def mime_type(buf):
     return 'application/octet-stream'
 
 
-def upload(db,uid,filename,blob):
+def upload(db,uid,filename,blob,*,recording=False):
     name=text({'name':filename},'name',180)
     require(name not in ('.','..') and not re.search(r'[/\\:\x00-\x1f\x7f]',name),'文件名不合法',400)
     require(0<len(blob)<=LIMIT,'只能上传非空且不超过 10 MB 的文件',413)
@@ -36,6 +37,9 @@ def upload(db,uid,filename,blob):
     require(used['n']+len(blob)<=200*1024*1024,'24 小时内上传量已达到 200 MB，请稍后重试',429)
     file=secrets.token_hex(20)
     mime=mime_type(blob)
+    if recording:
+        voice.pcm(blob)
+        name,mime='语音.wav',voice.MIME
     db.sql('INSERT INTO uploads(id,uid,name,mime,size,created,payload) VALUES(?,?,?,?,?,?,?)',
            (file,uid,name,mime,len(blob),now(),blob))
     return dict(id=file,name=name,mime=mime,size=len(blob))
@@ -47,6 +51,15 @@ def message(p,limit,allowed=True):
             for s in ids) and len(set(ids))==len(ids),'每条消息最多 4 个不同附件',400)
     require(not ids or allowed,'当前会话只支持文字咨询')
     return text(p,'body',limit,bool(ids)) or '[附件]'
+
+
+def recording(db,uid,p):
+    # Only validated server-side upload metadata can determine a voice message.
+    files=p.get('files',[])
+    has_voice=any(db.get('SELECT 1 FROM uploads WHERE id=? AND uid=? AND mime=?',f,uid,voice.MIME)
+                  for f in files)
+    require(not has_voice or len(files)==1,'一条语音不能和其他附件一起发送',400)
+    return has_voice
 
 
 def bind(db,uid,p,scope,parent,mid,repeat=False):
@@ -79,7 +92,11 @@ def include(db,scope,parent,rows):
             FROM attachments a JOIN uploads u ON u.id=a.file
             WHERE a.scope=? AND a.parent=? AND a.mid IN ({placeholders}) ORDER BY a.mid,a.ordinal""",
             scope,str(parent),*targets):
-        targets[item.pop('mid')].setdefault('files',[]).append(item)
+        row=targets[item.pop('mid')]
+        if item['mime']==voice.MIME:
+            row.update(voice=True,discussionOnly=True)
+            item['durationMs']=(item['size']-44)*1000//(voice.RATE*2)
+        row.setdefault('files',[]).append(item)
 
 
 def fetch(db,account,code,slot,ticket=''):
@@ -112,4 +129,6 @@ def fetch(db,account,code,slot,ticket=''):
                 AND (t.viewer=? OR (b.uid=? AND EXISTS(
                     SELECT 1 FROM consult_entries WHERE tid=t.id AND mid=?)))""",parent,uid,uid,link['mid'])
     require(ok,'附件不存在或无权访问',404)
-    return db.get('SELECT name,mime,payload FROM uploads WHERE id=?',link['file'])
+    item=db.get('SELECT name,mime,payload FROM uploads WHERE id=?',link['file'])
+    require(not dev or item['mime']!=voice.MIME,'附件不存在或无权访问',404)
+    return item
