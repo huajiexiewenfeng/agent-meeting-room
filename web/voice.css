@@ -43,6 +43,32 @@
 .callTool.primary{color:white;background:var(--blue);border-color:transparent}
 .callTool.hangup{color:#bc2e46;background:#fff0f3;border-color:#ffd3db}
 .callTool.on{color:#006957;border-color:#93d8c3}
+.callAuto,.callActions,.callLine,.callLine b,.callAlias{display:flex;align-items:center;gap:8px}
+.callAuto,.callActions,.callLine{flex-wrap:wrap}
+.callAuto{border-top:1px solid #d9e6f0;padding-top:8px;margin-top:8px}
+.callInfo{flex:1 1 190px;min-width:0;font-size:12px;color:var(--sub);overflow-wrap:anywhere}
+.callLine b{font-size:13px;color:#155b5c}
+.callLine button{font-size:12px;color:#4841bf;background:transparent;padding:3px}
+.callWaiting{margin-top:6px;color:#4841bf;font-size:12px;overflow-wrap:anywhere}
+.callExplain{line-height:1.65}
+.callExplain p{margin:0 0 12px}
+.callExplain p:last-child{font-size:13px;margin:0;color:var(--sub)}
+.callList{max-height:19svh;overflow:auto;background:#f3f6fb;border-radius:10px;padding:4px 12px;margin:0 0 14px}
+.callAlias{font-size:13px;padding:6px 0}
+.callAlias strong{color:#423ca8}
+.callAlias span{flex:1;overflow-wrap:anywhere}
+.callAlias small{color:var(--sub)}
+.callAlias small.available{color:#08735b}
+.dialog:has(.callExplain) .foot{flex-wrap:wrap;gap:6px}
+@media(max-width:650px){
+ .callAuto{gap:4px;margin-top:6px;padding-top:5px}
+ .callInfo{flex-basis:145px}
+ .callActions{gap:4px}
+ .callActions .callTool{font-size:12px;padding-inline:6px}
+ .callExplain{font-size:14px}
+ .callExplain p{margin-bottom:8px}
+ #callBar:has(.callAuto){padding-block:7px;max-height:40svh}
+}
 .captionReview,.captionRow{margin-top:9px;color:var(--sub);font-size:13px}
 .captionReview textarea{display:block;resize:vertical;border:1px solid #d8e3ec;color:var(--ink);padding:7px 10px;background:white;border-radius:8px;margin-top:4px;width:100%;max-height:96px}
 .captionReview select{max-width:min(100%,340px);font-size:13px;margin-right:auto;padding:5px 9px;height:34px}

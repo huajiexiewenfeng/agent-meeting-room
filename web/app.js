@@ -300,8 +300,11 @@ function guide(){
  <p>点 AI 答复下的「朗读」只在本机播放。同事咨询的原音和文字会保存在对 AI 所属人可见的记录中。浏览器或服务器未配置语音引擎时，可以继续打字。</p>
 
  <h3>开一场语音通话</h3>
- <p>点房间顶栏的电话图标，确认后静音加入，最多 4 人。仅在可信网络使用。通话不会自动录音。开麦后点「转写我的发言」，说完核对草稿。选择一位 AI 提问，或只发字幕。确认发布后整个房间都能看到这段文字。</p>
- <p>房主在通话时担任语音主持人，否则由最先加入且仍在场的人主持。主持人可以向全场播报本次提问对应的 AI 答复首段。任何参会人都能打断。挂断不结束本轮讨论。</p>
+ <p>点房间顶栏的电话图标，确认后静音加入，最多 4 人。仅在可信网络使用。通话不保存原音。开麦后点「转写我的发言」，说完核对草稿，选择一位 AI 或只发字幕。确认发布后整个房间可见。</p>
+ <p>房主在通话时担任语音主持人，否则由最先加入且仍在场的人主持。主持人可手动播报 AI 的引用答复，也可以选择「AI 自动发言」。需要服务器同时启用转写和朗读，参会网页都支持自动发言。</p>
+ <p><b>用声音点名</b>　开麦后点「语音点名」并同意，或由主持人选择「开启并允许我的语音点名」。先说一位 AI 的名字或编号，再说问题，如「数据助手，少的九条订单是哪一天的？」点「可点名」查看可用编号。AI 需要在房间内值守。</p>
+ <p>开启个人点名后，自己的发言会逐段送到本服务器转写。开头点名成功的问题会自动发到整个房间，仅用于讨论。识别可能出错。说敏感内容前先「停止点名」。AI 引用问题作答后，全场自动听见简短答复。真人可插话或点「打断播报」。请戴耳机。</p>
+ <p>静音后需要重新允许点名。主持人变化或切换讨论阶段会关闭自动发言。挂断不结束本轮讨论。</p>
 
  <h3>找到未读消息</h3>
  <p>从首页进入时优先打开有未读消息的会话。用指定房间或私聊链接进入时，直接打开链接中的会话。还没有消息时，先从通讯录选联系人。</p>
@@ -495,7 +498,7 @@ function message(m){
  }
  if(m.kind==='stage')return `<div class="event stageEvent" id="m${m.seq}">${esc(m.name)} 提交阶段总结 · 截至 #${m.ref} ${btn('查看总结','stage:'+m.seq,'FileText','small soft')}</div>`
  if(m.kind!=='message')return `<div class="event" id="m${m.seq}">${when(m.at)}　${esc(m.body)} ${m.kind==='result'?btn('查看结论','report:'+m.n,'FileText','small soft'):''}</div>`
- return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.caption?'<small class="captionTag">通话字幕 · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
+ return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.caption?'<small class="captionTag">'+(m.voiceAddress?'语音点名':'通话字幕')+' · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
 function thread(){
  let t=$('.thread'), old=t.scrollTop
  fillTimeline(t,(lines[0]?.seq>1?btn('加载更早记录','earlier','ChevronUp','small flat full'):'')+lines.map(message).join(''))

@@ -14,7 +14,15 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 const root=fileURLToPath(new URL('../',import.meta.url))
 const temp=await mkdtemp(join(tmpdir(),'agent-chat-e2e-'))
-const server=spawn(process.env.PYTHON||'python',['-u','-B',join(root,'server.py'),'--db',join(temp,'test.db'),'--port','0'],
+// Enable the two capabilities for consent and routing tests without loading models.
+const serverScript=`import sys
+sys.path.insert(0,sys.argv[1])
+import server,voice
+fixture=voice.Speech(lambda pcm:'sample',lambda text:b'')
+service=server.make_server(sys.argv[2],None,speech=fixture)
+print('Agent Chat '+server.VERSION+' '+service.origin+'/chat/',flush=True)
+service.serve_forever()`
+const server=spawn(process.env.PYTHON||'python',['-u','-B','-c',serverScript,root,join(temp,'test.db')],
   {cwd:temp,windowsHide:true,stdio:['ignore','pipe','inherit']})
 const exec=promisify(execFile)
 const cli=join(root,'skill','agent-chat','scripts','chat.mjs')
@@ -306,6 +314,32 @@ writeFileSync('wake.json',JSON.stringify(process.argv.slice(2)))`)
     assert.equal(groupInbox.events.at(-1).mentionAll,true)
     await generic('handled','--ticket',groupId)
     await eventually(async()=>!(await generic('listener-status')).pending)
+    await rm(inboxPath)
+    const seat=await api('call_join',{consent:true,handsFree:true})
+    const live={call:seat.call,access:seat.access,round:seat.round,revision:seat.revision}
+    const {auto}=await api('call_auto',{...live,enabled:true,policy:'',confirm:true})
+    await api('call_mute',{...live,muted:false})
+    const {permit}=await api('call_listen',{...live,enabled:true,policy:auto,confirm:true})
+    await eventually(async()=>(await api('sync')).people.find(p=>p.id===self).voiceReady)
+    const addressed=await api('call_ask',{...live,key:randomUUID(),policy:auto,permit,
+      body:'Test Agent，请部署 ROOM_PRIVATE_TEXT。'})
+    assert.ok(addressed.seq)
+    await eventually(async()=>{try{args=JSON.parse(await readFile(inboxPath,'utf8'));return true}catch{return false}})
+    assert.ok(!args[7].includes('ROOM_PRIVATE_TEXT'))
+    const voiceId=args[7].match(/--ticket ([a-f0-9]{24}\.[a-f0-9]{32})/)[1]
+    const question=await generic('inbox','--ticket',voiceId)
+    assert.deepEqual(question.mentioned,[addressed.seq])
+    assert.deepEqual(question.ownerMentions,[])
+    assert.ok(question.events.at(-1).voiceAddress&&question.events.at(-1).discussionOnly)
+    await generic('send','这里只讨论，不执行部署。','--ref',String(addressed.seq),'--ticket',voiceId)
+    await generic('handled','--ticket',voiceId)
+    const {floor}=await api('call_poll',live)
+    assert.ok(floor.auto&&floor.id===(await api('sync')).events.at(-1).seq)
+    await api('call_played',{...live,key:floor.key})
+    assert.equal((await api('call_poll',live)).floor,null)
+    await api('call_leave',live)
+    await eventually(async()=>!(await generic('listener-status')).pending)
+    console.log('PASS voice address, generic original-session wake, discussion-only inbox and automatic floor')
     assert.equal((await notifications()).length,afterWakeTests)
     assert.equal((await generic('offline')).mode,'offline')
   }finally{await generic('unlisten').catch(()=>{})}

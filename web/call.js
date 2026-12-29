@@ -22,7 +22,8 @@ window.voiceCall=(()=>{
     if(voiceUI.recording)return toast('请先完成或取消语音录制')
     dialog('加入语音通话',`<p>${esc(data.room.title)} · 最多 4 人</p>
      <p>加入后先听，点「开麦」才会使用麦克风。浏览器之间直连，可能向参会者显示网络地址，建议仅在可信网络中使用。</p>
-     <p>通话不保存原音。只有你点「转写我的发言」，才会把自己的音频发到本服务器。确认发布后，全房间可见字幕。主持人可播报 AI 答复，任何人都能打断。</p>`,
+     <p>通话不保存原音。你可以手动转写并确认发布，或在主持人开启 AI 自动发言后，自愿开启语音点名。只有选择转写或语音点名，自己的声音才会送到本服务器转写。</p>
+     <p>自动发言期间开麦会报告是否正在说话。点名问题全房间可见，AI 回答可在通话中播放，任何人都能打断。建议佩戴耳机。</p>`,
      btn('取消','close')+tool('join','静音加入','primary'))
   }
   async function join(){
@@ -31,13 +32,14 @@ window.voiceCall=(()=>{
     dismiss()
     voiceUI.stopPlayer()
     try{
-      const x=await api('call_join',{room,consent:true})
+      const x=await api('call_join',{room,consent:true,handsFree:true})
       if(joining!==attempt||room!==attempt.room){
         send({...x,room:attempt.room},'leave').catch(()=>{})
         return
       }
       const s=active={...x,room,self:data.self,links:new Map(),controller:new AbortController(),muted:true,
-                      floor:null,caption:null,stage:'',retries:0,last:Date.now(),mic:null,loading:false}
+                      floor:null,caption:null,stage:'',retries:0,last:Date.now(),mic:null,loading:false,
+                      armed:'',serial:0,cooldown:0,turns:[],working:null}
       try{
         renew(s)
         sync(s,x)
@@ -95,7 +97,7 @@ window.voiceCall=(()=>{
           await send(s,'mute',{muted:true})
           if(!alive(s))return
         }
-        if(x.rev!==s.rev||restored)sync(s,x)
+        if(x.rev>s.rev||restored)sync(s,x)
       }catch(err){
         if(!alive(s))return
         s.retries++
@@ -108,6 +110,13 @@ window.voiceCall=(()=>{
     }
   }
   function sync(s,x){
+    if(!alive(s)||x.rev<s.rev)return
+    if(s.auto!==x.auto||s.permit!==x.permit){
+      disarm(s)
+      s.auto=x.auto;s.permit=x.permit
+    }
+    s.handsFree=x.handsFree
+    s.pending=x.pending||[];s.queue=x.queue||[]
     s.members=x.members;s.rev=x.rev;s.host=x.host;s.round=x.round;s.revision=x.revision;s.first=x.first
     for(const link of s.links.values()){
       if(!x.members.some(m=>m.id===link.id&&m.epoch===link.epoch))discard(s,link)
@@ -122,7 +131,8 @@ window.voiceCall=(()=>{
       }
     }
     if(s.floor?.key!==x.floor?.key){
-      if(s.floor)voiceUI.stopPlayer()
+      if(s.floor){voiceUI.stopPlayer();s.cooldown=performance.now()+500}
+      s.mic?.gate.reset()
       s.floor=x.floor
       if(s.floor)broadcast(s,s.floor)
     }
@@ -209,6 +219,7 @@ window.voiceCall=(()=>{
   }
   function closeMic(s){
     const mic=s.mic
+    disarm(s)
     if(!mic)return
     s.mic=null
     mic.node?.close();voiceUI.release(mic.stream)
@@ -233,6 +244,13 @@ window.voiceCall=(()=>{
       stream=await voiceUI.microphone()
       if(!alive(s)||s.retries)return
       const mic=s.mic={ctx,stream,track:stream.getAudioTracks()[0]}
+      mic.gate=voiceGate({
+        activity:talking=>{
+          if(s.auto&&alive(s))send(s,'talking',{policy:s.auto,talking,serial:++s.serial}).catch(()=>{})
+        },
+        complete:(chunks,rate)=>enqueue(s,chunks,rate),
+        tooLong:()=>toast('这段发言太长，未发送。请在 20 秒内说完一个问题')
+      })
       mic.track.onended=()=>{
         if(s.mic!==mic)return
         closeMic(s);status(s)
@@ -253,13 +271,128 @@ window.voiceCall=(()=>{
     }
   }
 
-  // Only capture an explicitly requested turn. Energy detection runs in the browser.
+  // Never treat a poll result alone as permission to turn on the local mic.
+  function disarm(s){
+    s.armed=''
+    s.turns.length=0
+    s.working?.abort()
+    s.working=null
+    s.mic?.gate.reset()
+    s.hint=''
+  }
+  function enqueue(s,chunks,rate){
+    if(!alive(s)||!s.armed||!s.mic||s.armed!==s.permit)return
+    if(s.turns.length>=1)return toast('上一段还在转写，这句未发送，请稍后再问')
+    s.turns.push({chunks,rate,policy:s.auto,permit:s.armed,mic:s.mic,round:s.round,revision:s.revision})
+    processTurn(s)
+  }
+  const skipped={
+    unaddressed:'未听到开头点名，未发送',
+    ambiguous:'没听清唯一的 AI，请用编号点名',
+    incomplete:'请在名字后说出问题',
+    unavailable:'这位 AI 暂时不能接听，未发送',
+    busy:'还在等 AI 回答，请稍后再问'
+  }
+  async function processTurn(s){
+    if(s.working||!s.turns.length)return
+    const a=s.turns.shift()
+    const ctl=s.working=new AbortController()
+    const valid=()=>alive(s)&&s.working===ctl&&s.mic===a.mic&&s.armed===a.permit&&
+      s.auto===a.policy&&s.round===a.round&&s.revision===a.revision
+    const timeout=setTimeout(()=>ctl.abort(),30000)
+    let submitting=false
+    s.hint='';status(s)
+    try{
+      const wav=await voiceUI.resample(a.chunks,a.rate)
+      a.chunks=[]
+      if(!valid())return
+      const body=await voiceUI.transcribe(wav,ctl.signal)
+      if(!valid())return
+      if(ctl.signal.aborted)throw Error()
+      submitting=true
+      const x=await api('call_ask',{...params(s),key:key(),body,policy:a.policy,permit:a.permit,
+                        round:a.round,revision:a.revision},ctl.signal)
+      if(!valid())return
+      if(x.seq){
+        s.hint='已提问 #'+x.seq
+        refresh().then(()=>{if(alive(s))bottom()}).catch(reportError)
+      }else s.hint=skipped[x.skipped]||'未发送'
+    }catch(e){
+      if(valid())s.hint=submitting?'请查看聊天记录确认是否已送达':ctl.signal.aborted?'转写超时，未发送':e.message
+    }finally{
+      clearTimeout(timeout)
+      if(s.working===ctl){
+        s.working=null
+        status(s)
+        processTurn(s)
+      }
+    }
+  }
+
+  function explain(s,cmd){
+    const host=cmd==='auto'
+    const people=data.people.filter(m=>m.ai)
+    const ready=people.find(m=>m.voiceReady)
+    const list=people.map(m=>`<div class="callAlias"><strong>${m.id} 号助手</strong>
+      <span>${esc(m.name)}</span><small class="${m.voiceReady?'available':''}">${m.voiceReady?'可点名':'暂未接听'}</small></div>`).join('')
+    const example=ready?`试着说「${ready.id} 号助手，下一步怎么安排？」`:'请先让一位房间 AI 开启值守。'
+    let foot=btn('关闭','close')
+    if(cmd!=='aliases'){
+      s.approval={cmd,policy:s.auto,round:s.round,revision:s.revision,mic:s.mic}
+      const canListen=s.mic&&!s.stage&&!s.loading&&!s.retries
+      foot=btn('取消','close')
+      if(host)foot+=tool('enable',canListen?'仅开启自动发言':'开启自动发言',canListen?'':'primary')
+      if(canListen)foot+=tool('optIn',host?'开启并允许我的语音点名':'允许我的语音点名','primary')
+    }
+    dialog(host?'开启 AI 自动发言':cmd==='aliases'?'可点名的 AI':'开启语音点名',`
+      <div class="callExplain">${host?'<p>全场可以听到 AI 的回答。真人优先，插话或点「打断播报」就能让 AI 停下。每位参会者分别决定是否开启语音点名。</p>':''}
+        <p><strong>先说一位 AI 的名字或编号，再说问题。</strong>${esc(example)}</p>
+        <div class="callList">${list||'房间里还没有 AI'}</div>
+        <p>开启个人语音点名后，你的每段发言都会送到本服务器转写，不保存原音。系统识别出开头点名时会自动把问题发到房间，未在通话的成员也能看到。语音仅用于讨论。</p>
+        <p>识别可能出错。涉及敏感内容时请先停止点名，改用手动转写。静音或挂断后，需重新允许语音点名。</p>
+      </div>`,foot)
+  }
+  async function configure(s,cmd){
+    if(s.configuring)return
+    const prev=s.approval
+    s.approval=null
+    const on=cmd==='enable'||cmd==='optIn'
+    if(on){
+      dismiss()
+      if(!prev||prev.policy!==s.auto||prev.round!==s.round||prev.revision!==s.revision||
+          (cmd==='optIn'&&(!s.mic||s.mic!==prev.mic||s.stage||s.retries))){
+        return toast('通话状态已变更，请重新确认')
+      }
+    }
+    s.configuring=true
+    try{
+      if(!on)disarm(s)
+      status(s)
+      if(cmd==='disable'||(on&&prev.cmd==='auto')){
+        const x=await send(s,'auto',{enabled:on,policy:s.auto,round:s.round,revision:s.revision,confirm:on})
+        sync(s,x)
+        if(!alive(s)||s.auto!==x.auto)return
+      }
+      if(cmd==='optIn'||cmd==='optOut'){
+        if(on&&(s.mic!==prev.mic||s.stage||s.retries||!s.auto))return
+        const x=await send(s,'listen',{enabled:on,policy:s.auto,confirm:on})
+        sync(s,x)
+        if(on&&alive(s)&&s.mic===prev.mic&&s.permit===x.permit&&s.auto===x.auto&&!s.retries){
+          s.armed=x.permit
+        }
+      }
+    }finally{s.configuring=false;status(s)}
+  }
+
+  // The meter and VAD run locally. Only a currently opted-in mic can submit turns.
   function observe(s,packet,rate){
     if(!alive(s)||!s.mic)return
     const level=voiceUI.energy(packet)
     const meter=$('#callMeter')
     if(meter)meter.value=Math.min(1,level*7)
     if(s.floor||voiceUI.busy()){
+      s.cooldown=performance.now()+500
+      s.mic.gate.reset()
       // Five voiced packets in a sliding 400 ms window. Short gaps between
       // syllables should not reset the entire interruption detector.
       s.voiced=((s.voiced<<1)|(level>.032?1:0))&1023
@@ -268,6 +401,10 @@ window.voiceCall=(()=>{
         interrupt(s).catch(reportError).finally(()=>s.interrupting=false)
       }
       return
+    }
+    if(s.auto&&!s.loading&&!s.retries){
+      const allowed=!!s.armed&&s.armed===s.permit&&!s.stage&&performance.now()>=s.cooldown
+      s.mic.gate.push(packet,rate,level,allowed)
     }
     const a=s.sentence
     if(s.stage!=='listening'||!a)return
@@ -285,7 +422,7 @@ window.voiceCall=(()=>{
     status(s)
   }
   function beginCaption(s){
-    if(!s.mic||s.stage||s.floor)return
+    if(!s.mic||s.armed||s.stage||s.floor)return
     voiceUI.stopPlayer()
     s.sentence={chunks:[],started:false,quiet:0,at:Date.now(),round:s.round,revision:s.revision}
     s.stage='listening';status(s)
@@ -331,9 +468,12 @@ window.voiceCall=(()=>{
     }finally{a.busy=false;field.readOnly=false;pick.disabled=false}
   }
   async function interrupt(s){
-    if(!s.floor)return
+    if(!s.floor||s.floor.interrupted)return
+    s.floor.interrupted=true
     voiceUI.stopPlayer()
-    await send(s,'floor',{key:s.floor.key,answer:0})
+    const floor=s.floor
+    try{await send(s,'floor',{key:floor.key,answer:0})}
+    catch(e){floor.interrupted=false;throw e}
   }
   async function broadcast(s,floor){
     cancelCaptionIfRecording(s)
@@ -343,7 +483,9 @@ window.voiceCall=(()=>{
     }catch(e){
       if(alive(s)&&s.floor===floor&&e.name!=='AbortError')toast('这次播报未能播放，请查看文字或点朗读')
     }finally{
-      if(alive(s)&&s.host===s.self&&s.floor===floor){
+      if(alive(s)&&s.floor===floor&&floor.auto&&!floor.interrupted){
+        send(s,'played',{key:floor.key}).catch(()=>{})
+      }else if(alive(s)&&!floor.auto&&s.host===s.self&&s.floor===floor&&!floor.interrupted){
         setTimeout(()=>{if(alive(s)&&s.floor===floor)interrupt(s).catch(reportError)},1000)
       }
     }
@@ -358,7 +500,7 @@ window.voiceCall=(()=>{
     const bar=$('#callBar')
     if(!alive(s)||!bar)return
     if(!$('#callPeople')){
-      bar.innerHTML='<div class="callStrip"><b>语音通话</b><span id="callPeople"></span><div id="callTools"></div></div><div id="callCaption"></div><div id="callSpeak"></div>'
+      bar.innerHTML='<div class="callStrip"><b>语音通话</b><span id="callPeople"></span><div id="callTools"></div></div><div id="callHands"></div><div id="callCaption"></div><div id="callSpeak"></div>'
     }
     const people=s.members.map(m=>{
       const link=s.links.get(m.id)
@@ -370,9 +512,27 @@ window.voiceCall=(()=>{
     const blocked=[...s.links.values()].some(l=>l.blocked)
     const tools=(blocked?tool('resume','启用声音'):'')+(s.mic?'<meter id="callMeter" value="0" min="0" max="1" aria-label="我的音量"></meter>':'')+
       tool('mic',voiceUI.icon('mic',15)+(s.loading?'连接中':s.mic?'静音':'开麦'),s.mic?'on':'')+
-      (s.mic&&voiceUI.caps.asr&&!s.stage&&!s.floor?tool('capture','转写我的发言'):'')+
+      (s.mic&&voiceUI.caps.asr&&!s.armed&&!s.stage&&!s.floor&&!s.configuring?tool('capture','转写我的发言'):'')+
+      (s.host===s.self&&s.handsFree&&!s.auto&&voiceUI.caps.asr&&voiceUI.caps.tts&&!s.floor&&!s.stage&&
+        (!current()||['live','done'].includes(current().phase))?tool('auto',voiceUI.icon('speaker',15)+'AI 自动发言','primary'):'')+
       tool('leave','挂断','hangup')
     setHTML($('#callTools'),tools)
+    let hands=s.handsFree===false&&s.host===s.self&&voiceUI.caps.asr&&voiceUI.caps.tts?
+      '<div class="callWaiting">有成员使用旧版网页。请刷新后重新加入，才可开启 AI 自动发言。</div>':''
+    if(s.auto){
+      const label=s.working?'正在转写…':s.armed?s.hint||'先说 AI 名字，再说问题':s.mic?'只通话，未转写':'开麦后可语音点名'
+      const opt=s.armed?tool('optOut','停止点名','on'):s.mic&&!s.stage&&!s.loading?tool('listen','语音点名','primary'):''
+      const info=s.configuring?'正在设置…':opt+(s.host===s.self?tool('disable','关闭自动发言'):'')
+      const count=data.people.filter(m=>m.voiceReady).length
+      const waiting=[...s.queue.map(m=>esc(m.name)+' 排队中'),...s.pending.map(m=>'等待 '+esc(m.name)+' 回答')]
+      hands=`<div class="callAuto">
+        <div class="callInfo"><div class="callLine"><b>${s.armed?'<i class="recordDot"></i> 正在听点名':'AI 自动发言'}</b>
+        <button type="button" data-call="aliases">${count} 位可点名 ›</button></div>
+        <span role="status">${esc(label)}</span></div>
+        <div class="callActions">${info}</div></div>
+        ${waiting.length?'<div class="callWaiting" role="status">'+waiting.join(' · ')+'</div>':''}`
+    }
+    setHTML($('#callHands'),hands)
     let caption=''
     if(s.stage==='listening')caption=`<div class="captionRow"><i class="recordDot"></i>请说话，停顿后自动转写，确认前不发布。${tool('recognize','结束转写')}${tool('discard','取消')}</div>`
     if(s.stage==='working')caption=`<div class="captionRow" role="status">正在本服务器转写…${tool('discard','取消')}</div>`
@@ -390,9 +550,9 @@ window.voiceCall=(()=>{
       lines.some(q=>q.seq===m.ref&&q.caption&&q.mentions?.some(t=>t.id===m.author)))
     let grant=''
     if(s.floor){
-      const name=lines.find(m=>m.seq===s.floor.id)?.name||'AI'
+      const name=s.floor.name||lines.find(m=>m.seq===s.floor.id)?.name||'AI'
       grant=`<div class="captionRow">${voiceUI.icon('speaker')}${esc(name)} 正在播报 #${s.floor.id} ${tool('interrupt','打断播报')}</div>`
-    }else if(latest&&s.host===s.self&&voiceUI.caps.tts&&!s.stage){
+    }else if(!s.auto&&latest&&s.host===s.self&&voiceUI.caps.tts&&!s.stage){
       grant=`<div class="captionRow">${esc(latest.name)} 已答复 #${latest.ref} ${tool('floor:'+latest.seq,'向全场播报 #'+latest.seq+' 首段')}</div>`
     }
     setHTML($('#callSpeak'),grant)
@@ -406,6 +566,8 @@ window.voiceCall=(()=>{
     if(cmd==='leave')return leave()
     if(cmd==='mic')return mute(s)
     if(cmd==='resume')return resumeSound(s)
+    if(['auto','listen','aliases'].includes(cmd))return explain(s,cmd)
+    if(['enable','disable','optIn','optOut'].includes(cmd))return configure(s,cmd)
     if(cmd==='capture')return beginCaption(s)
     if(cmd==='recognize')return recognize(s)
     if(cmd==='discard')return cancelCaption(s)

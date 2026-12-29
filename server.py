@@ -20,7 +20,7 @@ import skill_updates
 import voice
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.15.0'
+VERSION='1.16.0'
 
 def skill_zip():
     bundle=io.BytesIO()
@@ -157,7 +157,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with db.cv,db.db:
                     body=voice.answer(db,uid,p)
                     grant=db.calls.playback(db,uid,p,digest(raw)) if 'floor' in p else None
-                parts=voice.sentences(body)
+                parts=[voice.spoken_answer(body)] if grant and grant.get('auto') else voice.sentences(body)
                 i=voice.num(p,'part')
                 require(i<len(parts),'语音片段不存在',404)
                 result=self.server.speech.speak(parts[i],grant)
@@ -183,7 +183,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path=='/chat/agent-chat.zip':
             self.deliver(self.server.bundle,'application/zip')
         elif path in ('/chat/','/chat/index.html','/chat/app.js','/chat/ui.css','/chat/logo.svg',
-                      '/chat/voice.js','/chat/voice.css','/chat/pcm-worklet.js','/chat/call.js'):
+                      '/chat/voice.js','/chat/voice.css','/chat/pcm-worklet.js','/chat/voice-gate.js','/chat/call.js'):
             file=BASE/'web'/(path[6:] or 'index.html')
             mime={'.js':'text/javascript','.html':'text/html','.css':'text/css','.svg':'image/svg+xml'}
             self.deliver(file.read_bytes(),mime[file.suffix]+'; charset=utf-8')
@@ -285,6 +285,8 @@ def make_server(state,origin,port=0,fd=None,*,speech=None,also_https=False):
     httpd.origin=origin or 'http://127.0.0.1:'+str(httpd.server_port)
     httpd.bundle=skill_zip()
     httpd.store=Store(state)
+    caps=httpd.speech.capabilities()
+    httpd.store.calls.speech_available=caps['asr'] and caps['tts']
     httpd.store.skill_release=skill_updates.release(httpd.bundle)
     return httpd
 

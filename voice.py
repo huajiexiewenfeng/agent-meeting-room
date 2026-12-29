@@ -71,6 +71,23 @@ def sentences(body):
     return parts
 
 
+def spoken_answer(body):
+    """Give the meeting a short complete answer. Long details stay in the chat."""
+    phrases=sentences(body)
+    # Personal listening can split at a comma. Avoid leaving the whole room
+    # hanging on that comma when we have the rest of the sentence.
+    text=' '.join(phrases)
+    if len(text)<=74:
+        return text
+    first=text[:74]
+    stop=max(first.rfind(mark) for mark in '。！？!?')
+    if stop>=6:
+        return first[:stop+1]
+    pause=max(first.rfind(mark) for mark in '，,；;、 ')
+    first=first[:pause] if pause>=12 else first
+    return first.rstrip('，,；;。 ')+'。详情请看文字。'
+
+
 class Speech:
     """Blocking work runs outside the SQLite lock, one bounded request per engine."""
     def __init__(self, recognize=None, synthesize=None):
@@ -99,7 +116,7 @@ class Speech:
 
     def speak(self, words, floor=None):
         require(self.synthesize, '此服务器未启用语音合成', 503)
-        require(self.tts_lock.acquire(timeout=3), '朗读繁忙，请稍后重试', 429)
+        require(self.tts_lock.acquire(timeout=12 if floor is not None else 3), '朗读繁忙，请稍后重试', 429)
         try:
             if floor is None:
                 return self.synthesize(words)

@@ -243,13 +243,17 @@ class Store:
                         return result
                     require(self.call_slots.acquire(False),'语音通话繁忙，请稍后重试',429)
                     try:
-                        self.call_changed.wait(remain)
+                        self.call_changed.wait(self.calls.next_poll(p['room'].strip(),remain))
                     finally:
                         self.call_slots.release()
                     continue
-                if op in calls.OPS or op in ('logout','leave','archive','start','pause','resume','finish','publish','end'):
+                if op=='send' and agent and not result.get('repeated'):
+                    if self.calls.on_answer(self,p['room'].strip(),result['seq']):
+                        self.call_changed.notify_all()
+                if op in calls.OPS or op in ('logout','leave','archive','start','pause','resume','finish','publish','end',
+                                            'retry','assign','attendance','local_state','revoke'):
                     self.call_changed.notify_all()
-                if op=='call_caption':
+                if op in ('call_caption','call_ask') and result.get('seq') and not result.get('repeated'):
                     self.cv.notify_all()
                 if op!='wait':
                     if op in ('skill_update','room_offer','room_decide','send','create','join','leave','publish','start','resume','pause','end','retry','assign','archive','overview','digest','revoke','logout','attendance','local_state','stop_listener','snapshot','stage','finish'):
@@ -735,7 +739,7 @@ class Store:
             return {'room':room,'self':mid,'pos':seat['pos'],'events':[],'round':ro,'mode':'paused',
                     'more':False,'now':now(),'signal':'archived' if room['archived'] else None}
         before=num(p,'before')
-        fields='seq,n,kind,author,name,tool,body,ref,at'
+        fields="seq,n,kind,author,name,tool,body,ref,at,CASE WHEN kind='caption' THEN key END AS caption_key"
         if before or ('after' not in p and op!='wait'):
             rows=self.all(f'SELECT {fields} FROM events WHERE rid=? AND seq<? ORDER BY seq DESC LIMIT 80',
                           rid,before or room['seq']+1)[::-1]
@@ -745,7 +749,10 @@ class Store:
             rows=self.all(f'SELECT {fields} FROM events WHERE rid=? AND seq>? ORDER BY seq LIMIT 80',rid,after)
         # Keep pre-upgrade transcripts readable without loading the retired tables.
         for m in rows:
+            caption_key=m.pop('caption_key')
             if m['kind']=='caption':
+                if caption_key and caption_key.split('-',2)[-1].startswith('auto-'):
+                    m['voiceAddress']=True
                 m.update(kind='message',caption=True,discussionOnly=True)
             elif m['kind']=='broadcast':
                 # Keep the message format understood by existing listeners.
@@ -788,6 +795,11 @@ class Store:
         if op=='wait':
             if seat['device'] and not room['archived'] and p['_first_poll']:
                 self.sql('UPDATE seats SET listen_until=? WHERE id=?',(now()+60,mid))
+                version=skill_updates.version(p.get('skillVersion')) or ()
+                if version>=(1,15,0) or p.get('voiceReady') is True:
+                    self.calls.ready[mid]=time.monotonic()+60
+                else:
+                    self.calls.ready.pop(mid,None)
             if room['archived']:
                 info['signal']='archived'
             elif ro and ro['phase'] in ('summary','retry') and ro['host']==mid:
@@ -815,6 +827,10 @@ class Store:
              CASE WHEN s.device='' THEN 0 ELSE 1 END AS ai
              FROM seats s JOIN users u ON u.id=s.uid
              WHERE s.rid=? AND s.active=1 ORDER BY s.id''',seat['uid'],rid)
+        for person in info['people']:
+            if person['ai']:
+                person['voiceReady']=bool(person['mode']=='online' and person['listen_until']>info['now']
+                                          and person['id'] in self.calls.ready)
         info['latest']=self.get("SELECT * FROM rounds WHERE rid=? AND phase='done' AND summary IS NOT NULL ORDER BY n DESC LIMIT 1",rid)
         info['stage']=self.get("SELECT seq,n,name,ref,at FROM events WHERE rid=? AND kind='stage' ORDER BY seq DESC LIMIT 1",rid)
         info['unseenMention']=self.get("SELECT max(seq) AS seq FROM mentions WHERE rid=? AND mid=? AND seq>?",rid,mid,seat['pos'])['seq']

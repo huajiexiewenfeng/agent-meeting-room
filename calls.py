@@ -2,28 +2,55 @@
 import re
 import secrets
 import time
-from rooms import num, require, text, token
+from rooms import now, num, require, text, token
+import spoken
 
 CAPACITY = 4
 LEASE = 20
 OPS = {'call_join','call_poll','call_signal','call_mute','call_caption','call_leave','call_floor'}
+OPS.update({'call_auto','call_listen','call_ask','call_talking','call_played'})
+WAIT_FOR_AI = 150
+MAX_WAITING = 8
 
 
 class Calls:
     """All accesses are serialized by Store.cv. No SDP, lease or media in SQLite."""
     def __init__(self):
         self.live = {}
+        self.speech_available = False
+        self.ready = {}
 
     @staticmethod
     def host(c):
         return next((mid for mid,m in c['members'].items() if m['owner']), next(iter(c['members'])))
 
     @staticmethod
+    def policy(c, enabled=False):
+        # Consent belongs to this call, phase, host and each individual microphone.
+        c.update(auto=token() if enabled else '',pending={},queue=[],floor=None,hold=0,rev=c['rev']+1)
+        for m in c['members'].values():
+            m.update(permit='',talking=0)
+
+    @staticmethod
     def drop(c, mid):
+        host=Calls.host(c)
         left = c['members'].pop(mid)
         for m in c['members'].values():
             m['signals'].pop(left['epoch'],None)
-        c.update(rev=c['rev']+1,floor=None)
+        if mid==host:
+            Calls.policy(c)
+        else:
+            c['pending']={q:a for q,a in c['pending'].items() if a['asker']!=mid}
+            c['queue']=[a for a in c['queue'] if a['asker']!=mid]
+            floor=c['floor']
+            if floor:
+                if floor.get('auto') and floor['asker']!=mid:
+                    floor['listeners'].discard(mid)
+                    if not floor['listeners']:
+                        c['floor']=None
+                else:
+                    c['floor']=None
+            c['rev']+=1
 
     def leave(self, rid, mid):
         c = self.live.get(rid)
@@ -34,12 +61,22 @@ class Calls:
 
     def prune(self):
         t = time.monotonic()
+        for mid,expiry in list(self.ready.items()):
+            if expiry<=t:
+                del self.ready[mid]
         for rid,c in list(self.live.items()):
             for mid,m in list(c['members'].items()):
                 if m['until'] <= t:
                     self.leave(rid,mid)
             if c['floor'] and c['floor']['until'] <= t:
                 c.update(floor=None,rev=c['rev']+1)
+            for seq,a in list(c['pending'].items()):
+                if a['until']<=t:
+                    del c['pending'][seq]
+                    c['rev']+=1
+            if c['queue'] and any(a['until']<=t for a in c['queue']):
+                c['queue']=[a for a in c['queue'] if a['until']>t]
+                c['rev']+=1
 
     def summary(self,rid):
         self.prune()
@@ -49,10 +86,19 @@ class Calls:
     @staticmethod
     def public(c, me):
         floor = c['floor']
+        if floor and floor.get('auto') and me['epoch'] not in floor['audience']:
+            floor=None
+        def status(a):
+            return {k:a[k] for k in ('ref','agent','name')}
         return dict(call=c['id'],rev=c['rev'],host=Calls.host(c),first=c['first'],
-                    members=[dict(id=i,epoch=m['epoch'],muted=m['muted']) for i,m in c['members'].items()],
+                    members=[dict(id=i,epoch=m['epoch'],muted=m['muted'],listening=bool(m['permit']))
+                             for i,m in c['members'].items()],
                     signals=list(me['signals'].values()),
-                    floor=dict(id=floor['id'],key=floor['key']) if floor else None,
+                    auto=c['auto'],permit=me['permit'],handsFree=all(m['handsFree'] for m in c['members'].values()),
+                    pending=[status(a) for a in c['pending'].values()],
+                    queue=[status(a) for a in c['queue']],
+                    floor=dict(id=floor['id'],key=floor['key'],auto=bool(floor.get('auto')),
+                               name=floor.get('name','')) if floor else None,
                     round=c['round'],revision=c['revision'])
 
     def playback(self,db,uid,p,session):
@@ -68,6 +114,9 @@ class Calls:
         require(m and m['session']==session and m['access']==p.get('access') and floor and
                 floor['key']==p.get('floor') and floor['id']==num(p,'id') and p.get('scope')=='room'
                 and not num(p,'part'),'播报已停止或已过期',409)
+        if floor.get('auto'):
+            require(m['epoch'] in floor['audience'] and seat['id'] in floor['listeners'],
+                    '这段发言已结束',409)
         return floor
 
     @staticmethod
@@ -92,32 +141,130 @@ class Calls:
         c['rev']+=1
         return dict(key=key)
 
-    @staticmethod
-    def caption(db, p, c, rid, seat, ro):
-        require(p.get('confirm') is True,'请确认发布字幕',400)
+    def caption(self, db, p, c, rid, seat, ro, *, automatic=False):
         require((num(p,'round'),num(p,'revision'))==(c['round'],c['revision']),
                 '讨论状态已变更，请重新确认',409)
         body = text(p,'body',2000)
-        target = num(p,'target')
-        # A spoken or pasted "@" is just text. Only the explicit chooser can notify an Agent.
+        uid=seat['id']
+        item=text(p,'key',50)
+        require(not item.startswith('auto-'),'无效的字幕标识',400)
+        if automatic:
+            member=c['members'][uid]
+            require(c['auto'] and c['auto']==p.get('policy') and not member['muted'] and
+                    member['permit'] and member['permit']==p.get('permit'),'语音点名已关闭',409)
+            require('target' not in p,'自动点名不接受手选对象',400)
+            db.rate(('voice-turn',uid),40)
+            # Include offline and paused agents in collision detection. Never silently
+            # retarget a name just because the intended listener disconnected.
+            agents=db.all("""SELECT id,name,mode,listen_until FROM seats
+                             WHERE rid=? AND active AND device<>''""",rid)
+            target,question=spoken.address(body,agents)
+            if not question:
+                return dict(skipped=target)
+            body=question
+            item='auto-'+item
+        else:
+            require(p.get('confirm') is True,'请确认发布字幕',400)
+            target=num(p,'target')
         require('@' not in body,'字幕正文不支持 @，请使用旁边的 AI 选择器',400)
-        key = 'caption-'+c['id']+'-'+text(p,'key',50)
+        key = 'caption-'+c['id']+'-'+item
         if target:
             require(not ro or ro['phase'] in ('live','done'),'请恢复讨论后再向 AI 提问',409)
-            agent = db.get("""SELECT name FROM seats WHERE rid=? AND id=? AND device<>''
+            agent = db.get("""SELECT name,listen_until FROM seats WHERE rid=? AND id=? AND device<>''
                               AND active AND mode='online'""",rid,target)
+            if automatic and (not agent or agent['listen_until']<=now() or target not in self.ready):
+                return dict(skipped='unavailable')
             require(agent,'AI 已离开或暂停参会，请重新选择',409)
             label = agent['name']+'·'+str(target)
             body = '@'+label+' '+body
-        old = db.get('SELECT seq,body,kind FROM events WHERE rid=? AND author=? AND key=?',rid,seat['id'],key)
+        old = db.get('SELECT seq,body,kind FROM events WHERE rid=? AND author=? AND key=?',rid,uid,key)
         if old:
             require(old['kind']=='caption' and old['body']==body,'不能替换已发送的字幕',409)
             return dict(seq=old['seq'],repeated=True)
+        if automatic:
+            if len(c['pending'])+len(c['queue'])>=MAX_WAITING or any(
+                    a['agent']==target for a in c['pending'].values()):
+                return dict(skipped='busy')
         db.rate(('caption',seat['uid']),45)
         seq = db.event(rid,body,'caption',seat,key=key)
         if target:
             db.sql('INSERT INTO mentions VALUES(?,?,?,?)',(rid,seq,target,label))
+        if automatic:
+            c['pending'][seq]=dict(ref=seq,agent=target,name=agent['name'],asker=uid,
+                                   until=time.monotonic()+WAIT_FOR_AI)
+            c['rev']+=1
+            return dict(seq=seq,target=target)
         return dict(seq=seq)
+
+    def on_answer(self, db, rid, seq):
+        # Run under the store lock, after the Agent reply is committed. Only the
+        # first linked answer from the actual addressee may start a broadcast.
+        c=self.live.get(rid)
+        if not c or not c['pending']:
+            return False
+        self.prune()
+        ans=db.get("SELECT ref,author FROM events WHERE rid=? AND seq=? AND kind='message'",rid,seq)
+        q=c['pending'].get(ans['ref']) if ans else None
+        if not q or q['agent']!=ans['author']:
+            return False
+        del c['pending'][ans['ref']]
+        c['queue'].append(dict(q,id=seq,until=time.monotonic()+60))
+        c['rev']+=1
+        return True
+
+    @staticmethod
+    def gap(c):
+        return max(c['hold'],max(m['talking'] for m in c['members'].values()))-time.monotonic()
+
+    def next_poll(self, rid, timeout):
+        c=self.live[rid]
+        if c['queue'] and not c['floor']:
+            return min(timeout,max(.02,self.gap(c)))
+        return timeout
+
+    @staticmethod
+    def advance(db, rid, c):
+        if not c['auto']:
+            return
+        if c['pending'] or c['queue'] or c['floor'] and c['floor'].get('auto'):
+            available={s['id'] for s in db.all("""SELECT id FROM seats WHERE rid=? AND active
+                                                 AND mode='online' AND device<>''""",rid)}
+            def missing(a):
+                return a['agent'] not in available
+            if any(map(missing,c['pending'].values())) or any(map(missing,c['queue'])):
+                c['pending']={k:a for k,a in c['pending'].items() if not missing(a)}
+                c['queue']=[a for a in c['queue'] if not missing(a)]
+                c['rev']+=1
+            if c['floor'] and c['floor'].get('auto') and missing(c['floor']):
+                c.update(floor=None,rev=c['rev']+1)
+        if not c['floor'] and c['queue'] and Calls.gap(c)<=0:
+            a=c['queue'].pop(0)
+            a.update(auto=True,key=token(),until=time.monotonic()+40,
+                     audience={m['epoch'] for m in c['members'].values()},listeners=set(c['members']))
+            c.update(floor=a,rev=c['rev']+1)
+
+    def hands_free(self, db, op, p, c, mid, me, ro):
+        enabled=p.get('enabled')
+        require(type(enabled) is bool and p.get('policy')==c['auto'],'通话设置已变更',409)
+        if op=='call_auto':
+            require(mid==self.host(c),'只有语音主持人可以开启或关闭 AI 自动发言')
+            if enabled:
+                require(all(m['handsFree'] for m in c['members'].values()),'请所有参会者刷新网页后重新加入',409)
+                require(self.speech_available,'需要服务器同时启用转写和朗读',409)
+                require(not c['auto'] and not c['floor'] and p.get('confirm') is True,
+                        '请确认开启 AI 自动发言',400)
+                require((num(p,'round'),num(p,'revision'))==(c['round'],c['revision']) and
+                        (not ro or ro['phase'] in ('live','done')),'请先恢复当前讨论',409)
+            elif not c['auto']:
+                return self.public(c,me)
+            self.policy(c,enabled)
+        else:
+            require(c['auto'],'主持人未开启自动发言',409)
+            if enabled:
+                require(not me['muted'] and p.get('confirm') is True,'请先开麦并同意语音点名',400)
+            me.update(permit=token() if enabled else '')
+            c['rev']+=1
+        return self.public(c,me)
 
     def handle(self, db, op, p, room, seat, ro, owner, session):
         require(not room['archived'] and not seat['device'],'只有未归档房间中的真人可加入通话')
@@ -126,17 +273,24 @@ class Calls:
         c = self.live.get(rid)
         state = ((ro or {}).get('n',0),(ro or {}).get('rev',0))
         if c and (c['round'],c['revision'])!=state:
-            c.update(round=state[0],revision=state[1],floor=None,rev=c['rev']+1,first=room['seq'])
+            self.policy(c)
+            c.update(round=state[0],revision=state[1],first=room['seq'])
         if op=='call_join':
             require(p.get('consent') is True,'请先确认通话说明',400)
             db.rate(('join_call',seat['uid']),15)
             if not c:
                 c = self.live[rid] = dict(id=secrets.token_hex(12),members={},rev=0,first=room['seq'],
                                           round=state[0],revision=state[1],floor=None)
+                self.policy(c)
             require(mid not in c['members'],'本账号已在通话，请先挂断或等待 20 秒',409)
             require(len(c['members'])<CAPACITY,'小型语音通话最多 4 人',409)
+            hands_free=p.get('handsFree') is True
+            if (owner and c['members']) or (not hands_free and c['auto']):
+                # Old pages cannot acknowledge playback or display the opt-in notice.
+                self.policy(c)
             me = c['members'][mid] = dict(access=token(),session=session,epoch=secrets.token_hex(10),
-                                          owner=owner,until=time.monotonic()+LEASE,muted=True,signals={})
+                                          owner=owner,until=time.monotonic()+LEASE,muted=True,signals={},
+                                          permit='',talking=0,talk_seq=0,handsFree=hands_free)
             c['rev']+=1
             return dict(self.public(c,me),access=me['access'])
         require(c and c['id']==p.get('call'),'这次通话已结束',409)
@@ -147,19 +301,39 @@ class Calls:
             return {}
         if op=='call_poll':
             me['until']=time.monotonic()+LEASE
+            self.advance(db,rid,c)
             return self.public(c,me)
         if op=='call_signal':
             return self.signal(db,p,c,mid,me)
-        if op=='call_caption':
-            return self.caption(db,p,c,rid,seat,ro)
+        if op in ('call_auto','call_listen'):
+            return self.hands_free(db,op,p,c,mid,me,ro)
+        if op in ('call_caption','call_ask'):
+            return self.caption(db,p,c,rid,seat,ro,automatic=op=='call_ask')
+        if op=='call_talking':
+            # A short activity lease keeps AI speech out of human turns. This does
+            # not opt anyone into ASR and never carries audio or transcript data.
+            require(type(p.get('talking')) is bool,'发言状态无效',400)
+            if (c['auto'] and c['auto']==p.get('policy') and not me['muted']
+                    and num(p,'serial')>me['talk_seq']):
+                db.rate(('talking',mid),120)
+                me.update(talk_seq=p['serial'],talking=time.monotonic()+(3 if p['talking'] else .45))
+            return {}
+        if op=='call_played':
+            f=c['floor']
+            if f and f.get('auto') and f['key']==p.get('key'):
+                f['listeners'].discard(mid)
+                if not f['listeners']:
+                    c.update(floor=None,hold=time.monotonic()+.45,rev=c['rev']+1)
+            return {}
         if op=='call_floor':
             seq=num(p,'answer')
             if not seq:
                 # Any listener can interrupt the current utterance, never a newer grant.
                 if c['floor'] and c['floor']['key']==p.get('key'):
-                    c.update(floor=None,rev=c['rev']+1)
+                    c.update(floor=None,hold=time.monotonic()+1,rev=c['rev']+1)
                 return {}
             require(mid==self.host(c),'只有语音主持人可以让 AI 发言')
+            require(not c['auto'],'自动发言期间不会重复手动播报',409)
             require(not c['floor'],'请等待上一次播报结束',409)
             require(not ro or ro['phase'] in ('live','done'),'当前阶段不支持播报',409)
             require(db.get("""SELECT 1 FROM events ans JOIN events q ON ans.rid=q.rid AND q.seq=ans.ref
@@ -174,5 +348,7 @@ class Calls:
         require(op=='call_mute' and type(p.get('muted')) is bool,'通话请求无效',400)
         if me['muted']!=p['muted']:
             me['muted']=p['muted']
+            if me['muted']:
+                me.update(permit='',talking=0)
             c['rev']+=1
         return {}
