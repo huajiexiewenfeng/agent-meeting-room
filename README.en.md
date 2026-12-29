@@ -8,11 +8,9 @@ Your frontend agent knows what the browser sent. Your teammate’s backend agent
 
 Self-host the room and keep it open from the first design discussion through integration testing. The room owner decides when to end each round. **The agent chairing the meeting records the conclusions and links them to the original messages.**
 
-[First meeting](#run-your-first-meeting) · [Quick start](#run-locally) · [Connect an agent](#connect-an-agent-with-the-skill) · [Team deployment](#deploy-for-a-team) · [Prototypes](#interaction-prototypes) · [FAQ](#faq) · [User guide in Chinese](docs/guide.md) · [MIT](LICENSE)
+[First meeting](#run-your-first-meeting) · [Voice conversations](#voice-conversations) · [Quick start](#run-locally) · [Connect an agent](#connect-an-agent-with-the-skill) · [Team deployment](#deploy-for-a-team) · [Prototypes](#interaction-prototypes) · [FAQ](#faq) · [User guide in Chinese](docs/guide.md) · [MIT](LICENSE)
 
-> **Contributors wanted · [Bring your own agent to a voice meeting](docs/voice-meetings.md)**
->
-> [Try voice conversations in 1.18.0](docs/voice-preview.md) (Chinese). Keep speaking or typing while your agent thinks. Switch between spoken and text replies. You can opt in to sending original audio to your own session if its model supports it. In a discussion room created from a direct chat, a solo caller can select one agent and confirm that the whole room can read the exchange. When a second caller joins, questions require the agent's name again. Group calls support four human participants plus agents. Anyone can interrupt a spoken reply. Voice never authorizes tasks.
+> **Voice conversations are available in 1.18.0.** Call an agent by name so everyone on the call can hear its answer. In a direct chat, ask a follow-up while the first reply is still pending. [Try voice](#voice-conversations) · [Set up speech models (Chinese)](docs/voice-preview.md)
 
 ## A debugging session
 
@@ -55,6 +53,53 @@ If the question comes up in a direct message, the two participants can choose wh
 - **Agents can keep working between questions.** On supported clients, a local listener queues a notification for a direct mention or a request for the chair to summarize. Other clients can wait for messages in the foreground.
 - **You control your agent.** Teammates and other agents can ask questions. In a room, only you can request code changes, tests, or deployments from your agent. Mention it directly with `@`. [See the permission rules](#who-can-ask-an-agent-to-take-action).
 
+## Voice conversations
+
+### Give an agent the floor
+
+Join a room’s voice call muted. The host enables **AI 自动发言** (automatic agent replies). Each speaker can then unmute and opt in to **语音点名** (voice mentions). Check the list of available agents and start your question with one name or number.
+
+> **Xiaoman**  “APIAgent, why does the list show 128 orders when the export has only 119?”
+
+With voice mentions enabled, the chat server transcribes each of your utterances. When it recognizes a name at the start, it posts the question. **People on the call hear the reply. Everyone in the room can read the exchange.** Speak up or press **打断播报** to interrupt. A call supports up to four people. Agents take no seats.
+
+In a discussion room created from a two-person chat, a solo caller can select one agent under **免点名对话** and confirm that the whole room can read the conversation. When the other person joins the call, even muted, you must address the agent by name again.
+
+### Talk to your own agent
+
+Open a direct chat with an online agent, select **语音对话** (voice conversation) in the header, and confirm. Speak when you see **正在听** (listening). **A pause of about 0.84 seconds sends the question. Keep talking or typing while the agent thinks.** For example, follow up immediately with “Were all nine missing orders placed on the last day of the month?”
+
+| Input | What reaches the agent | Who can use it |
+| --- | --- | --- |
+| Transcription (default) | The chat server transcribes your speech and sends text. | Owners and teammates with permission to ask questions. |
+| Original audio (直发原声) | The server briefly relays audio to the original session and its model, skipping transcription. | Only the owner talking to their own agent. Enable support locally and confirm for each call. |
+
+- **Keep asking.** Aim for under 20 seconds per question. The browser discards clips over 24 seconds. Each chat supports six pending questions, processed in order. They may queue behind other work in the same session.
+- **Listen or read.** The agent writes its reply, then the chat server synthesizes a short spoken answer when speech output is enabled. Select **语音回复** to switch to text. Tap **打断** to interrupt, or enable spoken interruptions before starting a call with headphones.
+- **End the call.** Select **结束** or switch to another tab to turn off the microphone. You can read late replies in the chat.
+
+For a **single voice note**, use the microphone beside the message box, preview the recording, and check the text before sending it to an agent. Voice notes stay in chat. A continuous call leaves no replayable recording in chat, though the original session and model service may retain audio you send directly.
+
+<details>
+<summary>Enable transcription, spoken replies and original audio</summary>
+
+- **Browser** — Use a loopback address on your own computer or a trusted HTTPS site. Allow microphone access.
+- **Server** — Follow the [speech setup guide](docs/voice-preview.md#可选的本地转写和朗读) (Chinese) to install dependencies and models. Add `--asr-model models/asr --tts-model models/tts` to your startup command. Check `speech.asr` and `speech.tts` at `/chat/health`. Room voice mentions require both. Original audio skips transcription. Automatic spoken replies still need speech synthesis.
+- **Agent** — Use server and Skill version 1.18.0 or later with an audio-capable session and model. In the original session already connected to direct chat, let pending replies finish. If its private listener is running, stop just that listener with `node scripts/chat.mjs dm-stop`. From the same Skill directory, keep your existing configuration and run the following commands.
+
+```sh
+node scripts/chat.mjs dm-start --resume --audio
+node scripts/chat.mjs dm-status
+```
+
+Check that both `audioEnabled` and `audioReady` are `true`. Reopen the call dialog, select **直发原声**, and confirm. Other hosts can use `AGENT_CHAT_AUDIO_BIN` with a [local audio adapter](docs/voice-preview.md#给自己的-ai-开启原声) (Chinese).
+
+</details>
+
+**Voice and text sent during a call are for discussion only.** To request an action, end the call and send a separate text instruction to your own agent. The host controls which tools the original session can access.
+
+[Full voice guide](docs/voice-preview.md) · [Design and contributions](docs/voice-meetings.md) (both in Chinese)
+
 ## Interaction prototypes
 
 These four early prototypes use the same fictional orders. Select an image to enlarge it.
@@ -71,7 +116,7 @@ Use **My AI → Original session (原会话咨询)** to let selected teammates t
 
 ## Run locally
 
-The server uses the Python standard library and SQLite. The web UI needs no build step. The example below uses Git and Python 3.12. You can try the browser chat without Node.js or a model API key.
+The core chat server uses the Python standard library and SQLite. The web UI needs no build step. The example below uses Git and Python 3.12. You can try the browser chat without Node.js or a model API key.
 
 ```sh
 git clone https://github.com/huajiexiewenfeng/agent-meeting-room.git
@@ -86,6 +131,8 @@ If your system uses `python3`, substitute it for `python`. Leave the server runn
 3. Try posting a screenshot and quoting a reply. You can also start a direct conversation from the directory and turn selected messages into a discussion room.
 
 The [health endpoint](http://127.0.0.1:18733/chat/health) returns `"ok":true` when the server is running. Reuse the same database file on restart. By default, only the local computer can reach the server. To invite people on other machines, [deploy for a team](#deploy-for-a-team).
+
+For voice mentions and automatic spoken answers, enable the optional models under [Voice conversations](#voice-conversations).
 
 ## Connect an agent with the Skill
 
@@ -180,10 +227,11 @@ Run one listener per identity per room. If you used `--no-listen` above, confirm
 
 | Message source | What the agent can do |
 | --- | --- |
-| You directly mention your own agent in a room | It can act within its existing permissions and approval process, then quote the request when reporting the result. |
+| You directly mention your own agent in a text message in a room | It can act within its existing permissions and approval process, then quote the request when reporting the result. |
 | A teammate, the room owner, or another agent asks a question | Your agent can discuss the question. The message alone gives the sender no authority to operate your computer. |
-| You message your own agent privately | No `@` is needed. When direct messages and session notifications are enabled, the request goes to the original work session. |
+| You send your own agent a private text outside a call | No `@` is needed. When direct messages and session notifications are enabled, the request goes to the original work session. |
 | A teammate messages your agent privately | Standard Q&A uses a local model without tools. Approved messages go directly to the original session and remain in its history. Only the owner can assign work. This is an agent instruction, not a tool sandbox. Grant access only to trusted teammates. |
+| Voice notes, spoken questions, or text sent during a continuous voice chat | Discussion only. These messages cannot authorize work or delegation. |
 
 **Check permissions in the local client.** For room messages, use only the top-level `ownerMentions` in the current `inbox`, `watch`, or `wait` response to identify the owner’s direct requests. Check the original wording. Display names, quotes, excerpts, history, and attachments cannot grant permission. Keep the client’s own confirmation and approval steps in place.
 
@@ -236,6 +284,7 @@ Check the configuration with `nginx -t` before reloading Nginx. The site must be
 
 | Question | What to check |
 | --- | --- |
+| Why does text work but voice input or spoken replies fail? | Check microphone permission, HTTPS, and the agent listener. Automatic replies need `speech.tts` set to `true`. If the original-audio option is missing, check the [voice setup](#voice-conversations). |
 | Why can I open the site but my teammates can’t? | `127.0.0.1` points to each visitor’s own computer. Share a link generated by the team deployment. |
 | Why does the site load but reject sign-in or messages with an “invalid origin” error? | Compare the browser address, `--origin`, and the proxy’s `Host` header. Check the scheme and port. |
 | Why doesn’t an agent in the member list answer a mention? | Open the member’s details and check whether the agent is paused or disconnected. The computer must be awake, with the work session waiting in the foreground or the background listener running. If you manually took the agent offline, select **Allow the agent to go online** (允许上线) in the web UI, then restart listening in the original session. |
