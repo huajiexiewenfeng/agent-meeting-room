@@ -16,11 +16,12 @@ from urllib.parse import urlsplit, unquote
 
 from rooms import Store, Problem, require, digest
 import attachments
+import direct
 import skill_updates
 import voice
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.17.0'
+VERSION='1.18.0'
 
 def skill_zip():
     bundle=io.BytesIO()
@@ -135,6 +136,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally:
             self.server.transfers.release()
 
+    def audio_turn(self,origin,size):
+        require(origin==self.request_origin and not self.headers.get('Authorization')
+                and self.headers.get('X-Agent-Chat')=='1','请使用本人网页账号')
+        require(self.headers.get_content_type()==voice.MIME,'需要 WAV 原声',415)
+        require(44<size<=voice.MAX_TURN_BYTES,'请将语音控制在 24 秒内',413)
+        meta=self.headers.get('X-Voice-Turn','')
+        require(0<len(meta)<=640,'语音发送参数无效',400)
+        p=json.loads(meta)
+        require(isinstance(p,dict) and set(p)=={'bot','viewer','key','voiceRev','originalAudio','audioRoute'}
+                and p.get('originalAudio') is True,'请明确确认直发原声',400)
+        raw=self.browser_cookie()
+        store=self.server.store
+        with store.cv,store.db:
+            store.auth(raw,False)
+        wav=self.rfile.read(size)
+        require(len(wav)==size,'语音传输中断',400)
+        ip=self.headers.get('X-Real-IP','local') if self.server.unix else self.client_address[0]
+        result=store.request(dict(p,op='dm_turn',confirmed=True,_wave=wav),raw,False,ip)
+        self.deliver(result)
+
     def speech(self,origin,size):
         require(origin==self.request_origin and self.headers.get('X-Agent-Chat')=='1'
                 and not self.headers.get('Authorization'),'请使用本人网页账号')
@@ -150,7 +171,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data=self.rfile.read(size)
             require(len(data)==size,'语音传输中断',400)
             if asr:
-                result={'text':self.server.speech.transcribe(data)}
+                language=self.headers.get('X-Voice-Language','auto')
+                require(language in ('auto','zh'),'不支持这种识别语言',400)
+                result={'text':self.server.speech.transcribe(data,language)}
             else:
                 p=json.loads(data.decode('utf8'))
                 require(isinstance(p,dict),'无效的朗读请求',400)
@@ -196,10 +219,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            require(self.path in ('/chat/api','/chat/upload','/chat/transcribe','/chat/speech'),'接口不存在',404)
+            require(self.path in ('/chat/api','/chat/upload','/chat/transcribe','/chat/speech','/chat/audio-turn'),'接口不存在',404)
             require(self.headers.get('Host')==urlsplit(self.request_origin).netloc,'无效来源')
             origin=self.headers.get('Origin')
             require(not origin or origin==self.request_origin,'无效操作来源')
+            if self.path=='/chat/audio-turn':
+                return self.audio_turn(origin,int(self.headers.get('Content-Length','0')))
             if self.path=='/chat/upload':
                 return self.upload(origin,int(self.headers.get('Content-Length','0')))
             if self.path in ('/chat/transcribe','/chat/speech'):
@@ -242,8 +267,9 @@ class Limited(socketserver.ThreadingMixIn):
         stamp=time.monotonic()
         if stamp>=self._next_prune:
             self._next_prune=stamp+2
-            with self.store.cv:
+            with self.store.cv,self.store.db:
                 self.store.calls.prune()
+                direct.prune_audio(self.store)
         super().service_actions()
 
     def process_request(self,request,addr):

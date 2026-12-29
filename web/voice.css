@@ -28,13 +28,34 @@
 .voiceSpeak:hover{color:var(--blue);background:var(--tint)}
 .voiceSpeak svg{flex:none}
 .callButton.inCall,.talkButton.inCall{background:var(--mint-light);border-color:#bceadd;color:#026c56}
-#talkBar{flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#f2f8fb;border-bottom:1px solid #dbe9f1;padding:10px clamp(12px,2.2vw,38px)}
+#talkBar{flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#f1faf8;border-bottom:1px solid #d6ebe6;padding:10px clamp(12px,2.2vw,38px)}
 #talkBar:empty{display:none}
 #talkLevel{width:55px;height:12px}
 .talkInfo small{font-size:12px;color:var(--sub)}
 .talkTag{color:#08735b}
+#talkBar .callLine b,.rawClip,.turnCount{display:inline-flex;align-items:center;gap:6px;color:#086957}
+.turnCount{color:#42537b;background:white;border:1px solid #dce9ed;font-size:12px;border-radius:14px;padding:2px 8px}
+#talkBar .callTool{min-height:36px}
+#talkBar .callActions{gap:7px;flex-wrap:wrap}
+.rawClip{font-size:14px;font-weight:600;min-width:68px}
+.talkSetup fieldset{min-width:0;border:1px solid var(--line,#dce2ed);border-radius:12px;padding:10px 14px;margin:12px 0 16px}
+.talkSetup legend{padding:0 4px;font-weight:600}
+.dialog .body .talkSetup label{display:flex;align-items:flex-start;gap:10px;line-height:1.6;cursor:pointer;padding:8px 0;margin:0;font-size:14px;font-weight:450}
+.talkSetup label input{width:17px;height:17px;flex:none;margin:3px 0 0;accent-color:var(--blue)}
+.talkSetup label b{display:block;margin-bottom:2px}
+.talkSetup label span{font-size:13px;color:var(--sub)}
+.talkSetup label span b{font-size:15px;color:var(--text,#18233d)}
+.dialog .body .talkSetup .langChoice{align-items:center;padding:1px 0 8px 27px;font-size:13px;color:var(--sub)}
+.talkSetup .langChoice:has(select:disabled){opacity:.55}
+.talkSetup fieldset label:last-child{border-top:1px solid var(--line,#dce2ed);margin-top:3px;padding-top:12px}
+.dialog .talkSetup select{width:auto;margin:0;min-height:32px;padding:4px 8px;border-radius:8px}
+.talkSetup .voiceNotice{border-left:3px solid #8f92dc;background:#f5f5ff;padding:8px 12px;font-size:13px;margin-top:12px}
+.talkSetup small{display:block;color:var(--sub);font-size:12px;margin-top:8px}
 @media(max-width:600px){
-  #talkBar{padding:8px 12px;gap:5px}
+  #talkBar{padding:9px 12px;gap:7px}
+  #talkBar .callActions{gap:6px}
+  #talkBar .callTool{padding:5px 10px}
+  #talkBar .talkInfo{width:100%}
   #room .dmHeader .actions .talkButton{min-width:34px;min-height:38px;justify-content:center}
   .talkInfo small{font-size:11px}
   #talkLevel{width:42px}

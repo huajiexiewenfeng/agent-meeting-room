@@ -4,12 +4,16 @@ Direct threads never use room events, room ids or mention queues. Only a
 profile's original device + slot can claim a delivery. Browser inputs cannot
 select the sender, recipient of a reply, delivery capability or message type.
 """
+import base64
 import json
 import re
 import secrets
+import time
+
 import attachments
 import discussion
 import skill_updates
+import voice
 from rooms import require, text, num, now, Problem
 
 DDL = """
@@ -51,7 +55,7 @@ CREATE TABLE IF NOT EXISTS direct_invites(
  bot INTEGER NOT NULL,created INTEGER NOT NULL,status TEXT NOT NULL,UNIQUE(rid,recipient,bot));
 CREATE INDEX IF NOT EXISTS direct_pending ON direct_invites(recipient,status);
 """
-COLUMNS = 'id,at,body,outbound,state,ref,lane,continuous'
+COLUMNS = 'id,at,body,outbound,state,ref,lane,continuous,audio_ms AS audioMs,typed'
 VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.device
                    AND c.expiry>CAST(strftime('%s','now') AS INTEGER))"""
 PEER_OPS = {'peer_send','peer_read','peer_ack'}
@@ -61,8 +65,16 @@ OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'skill_update','skill_inbox','d
 
 def setup(db):
     db.db.executescript(DDL+attachments.DDL+discussion.DDL+skill_updates.DDL)
-    if 'continuous' not in {r['name'] for r in db.sql('PRAGMA table_info(private_messages)')}:
-        db.sql("ALTER TABLE private_messages ADD COLUMN continuous INTEGER NOT NULL DEFAULT 0")
+    columns={r['name'] for r in db.sql('PRAGMA table_info(private_messages)')}
+    for col in ('continuous','audio_ms','typed'):
+        if col not in columns:
+            db.sql('ALTER TABLE private_messages ADD COLUMN '+col+' INTEGER NOT NULL DEFAULT 0')
+    # Raw audio never enters SQLite. Only the marker/duration survives restart.
+    db.sql("""CREATE INDEX IF NOT EXISTS direct_audio_expiry ON private_messages(until)
+              WHERE audio_ms>0 AND state='reading'""")
+    db.voice_routes={}
+    db.voice_pending={}
+    db.sql("UPDATE private_messages SET state='failed' WHERE audio_ms>0 AND state='queued'")
     # Existing history and AI replies are quiet. Only new shared questions opt in.
     if 'owner_unread' not in {r['name'] for r in db.sql('PRAGMA table_info(consult_entries)')}:
         db.sql("ALTER TABLE consult_entries ADD COLUMN owner_unread INTEGER NOT NULL DEFAULT 0")
@@ -196,6 +208,8 @@ def peer_chat(db,uid,p,op):
 
 
 def revoke_pending(db,bot,all_users=True):
+    if all_users:
+        clear_audio(db,bot)
     db.sql("""UPDATE private_messages SET state='cancelled',lease=NULL
         WHERE state IN ('queued','reading') AND tid IN (SELECT id FROM private_threads WHERE bot=?)"""
         +('' if all_users else ' AND lane="consult"'),(bot,))
@@ -338,13 +352,40 @@ def consultation(db,uid,b,p,op):
         db.sql('UPDATE consult_entries SET owner_unread=0 WHERE tid=? AND mid<=? AND owner_unread=1',(tid,after))
         return {}
     unread=db.get('SELECT count(*) AS n FROM consult_entries WHERE tid=? AND owner_unread=1',tid)['n']
-    rows=db.all("""SELECT m.id,m.at,m.body,m.outbound,m.state,m.continuous,r.mid AS ref
+    rows=db.all("""SELECT m.id,m.at,m.body,m.outbound,m.state,m.continuous,m.typed,r.mid AS ref
         FROM consult_entries c JOIN private_messages m ON m.id=c.mid AND m.tid=c.tid
         LEFT JOIN consult_entries r ON r.mid=m.ref AND r.tid=m.tid
         WHERE c.tid=? AND c.mid<? AND m.lane='consult' ORDER BY c.mid DESC LIMIT 81""",
         tid,num(p,'before') or 2**55)
     attachments.include(db,'dm',tid,rows[:80])
     return {'person':person,'events':rows[:80][::-1],'more':len(rows)>80,'unread':unread}
+
+def drop_audio(db,mid,bot,uid):
+    db.voice_pending.pop(mid,None)
+    db.sql("UPDATE private_messages SET state='failed' WHERE id=? AND state='queued'",(mid,))
+    db.signal_private(('dm',bot,uid))
+
+def clear_audio(db,bot):
+    # A listener returning after a disconnect must never pick up old recordings.
+    db.voice_routes.pop(bot,None)
+    for mid,(_,_,_,target,uid) in list(db.voice_pending.items()):
+        if target==bot:
+            drop_audio(db,mid,bot,uid)
+
+def prune_audio(db):
+    # Called under the store lock, even if the browser and the listener disappear.
+    stamp=time.monotonic()
+    for mid,(expiry,tag,_,bot,uid) in list(db.voice_pending.items()):
+        if expiry<=stamp or db.voice_routes.get(bot)!=tag or not db.get("""SELECT 1 FROM private_messages m
+                JOIN private_threads t ON t.id=m.tid JOIN profiles b ON b.id=t.bot
+                WHERE m.id=? AND m.state='queued' AND b.enabled AND b.rev=m.rev
+                AND b.online_until>? AND b.wake AND """+VALID,mid,now()):
+            drop_audio(db,mid,bot,uid)
+    for row in db.all("""SELECT m.id,t.bot,t.viewer FROM private_messages m JOIN private_threads t ON m.tid=t.id
+                         WHERE m.audio_ms>0 AND m.state='reading' AND m.until<=?""",now()):
+        db.sql("UPDATE private_messages SET state='expired',lease=NULL WHERE id=?",(row['id'],))
+        db.signal_private(('dm',row['bot'],row['viewer']))
+        db.signal_private(('inbox',row['bot']))
 
 def voice_ready(db,bot):
     client=db.get('SELECT version FROM skill_clients WHERE bot=? AND seat=0',bot)
@@ -365,7 +406,8 @@ def browser(db,uid,b,p,op,*,internal_update=False):
         first=db.get('SELECT min(mid) AS first FROM consult_entries WHERE tid=?',t['id'])['first'] if t and uid!=b['uid'] else None
         rev=b['rev'] if accessible(b,uid) and online(b) and voice_ready(db,bot) else None
         return dict(events=events[:80][::-1],more=len(events)>80,common=common,bot=public(b,uid),
-                    sharedFrom=first,voiceRev=rev)
+                    sharedFrom=first,voiceRev=rev,
+                    audioRoute=db.voice_routes.get(bot) if rev is not None and uid==b['uid'] and b['wake'] else None)
     if op=='dm_ack':
         mid=num(p,'after')
         require(t and db.get('SELECT id FROM private_messages WHERE id=? AND tid=?',mid,t['id']))
@@ -375,12 +417,24 @@ def browser(db,uid,b,p,op,*,internal_update=False):
     # silently interpret a transcript as an owner's normal work instruction.
     continuous=op=='dm_turn'
     require((op=='dm_send' or continuous) and accessible(b,uid),'当前未开放私聊')
+    raw=p.get('_wave')
+    native=p.get('originalAudio') is True
+    typed=p.get('typed') is True and continuous
+    duration=0
+    if native or raw is not None:
+        require(continuous and native and type(raw) is bytes and not p.get('body') and not typed
+                and uid==b['uid'] and b['wake'],'原声仅限本人直接与自己的 AI 讨论')
+        tag=text(p,'audioRoute',24)
+        require(tag==db.voice_routes.get(bot),'原会话的音频接收能力已变化，请重新确认',409)
+        require(len(raw)<=voice.MAX_TURN_BYTES,'这句话过长，请分开说',413)
+        duration=len(voice.pcm(raw))*1000//(voice.RATE*2)
+        p={**p,'body':'[原声 · '+str(round(duration/1000,1))+' 秒]'}
     body,key,ref=attachments.message(p,4000),text(p,'key',96),num(p,'ref') or None
     if continuous:
         require(p.get('confirmed') is True and num(p,'viewer')==uid and
                 'voiceRev' in p and num(p,'voiceRev')==b['rev'],
                 '账号或咨询设置已变化，请重新开启语音对话',409)
-        require(not ref and not p.get('files'),'连续对话仅接收本轮转写',400)
+        require(not ref and not p.get('files'),'连续对话不发送引用或附件',400)
     speech=continuous or attachments.recording(db,uid,p)
     if speech:
         require(p.get('body','').strip(),'请先转写或手动填写要问 AI 的内容',400)
@@ -391,7 +445,8 @@ def browser(db,uid,b,p,op,*,internal_update=False):
         tid=t['id']
         prev=db.get('SELECT * FROM private_messages WHERE tid=? AND key=?',tid,key)
         if prev:
-            require(body==prev['body'] and ref==prev['ref'] and continuous==prev['continuous'],'消息标识重复',409)
+            require(body==prev['body'] and ref==prev['ref'] and continuous==prev['continuous']
+                    and duration==prev['audio_ms'] and typed==prev['typed'],'消息标识重复',409)
             attachments.bind(db,uid,p,'dm',tid,prev['id'],True)
             return {'id':prev['id'],'lane':prev['lane']}
     require(online(b),'AI 暂未连接，请上线后再发',409)
@@ -417,11 +472,16 @@ def browser(db,uid,b,p,op,*,internal_update=False):
     db.rate(('direct',uid,bot),15)
     require(db.get("""SELECT count(*) n FROM private_messages WHERE tid=?
                 AND state IN ('queued','reading')""",tid)['n']<6,'等待回复的消息较多，请稍后再发',429)
-    mid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,key,state,lane,rev,continuous)
-             VALUES(?,1,?,?,?,?,'queued',?,?,?)""",(tid,body,now(),ref,key,lane,b['rev'],continuous)).lastrowid
+    if native:
+        require(sum(len(x[2]) for x in db.voice_pending.values())+len(raw)<=32*1024*1024,
+                '正在中转的语音较多，请稍后再说',429)
+    mid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,key,state,lane,rev,continuous,audio_ms,typed)
+             VALUES(?,1,?,?,?,?,'queued',?,?,?,?,?)""",(tid,body,now(),ref,key,lane,b['rev'],continuous,duration,typed)).lastrowid
     if not direct:
         db.sql('INSERT INTO consult_entries(mid,tid,owner_unread) VALUES(?,?,1)',(mid,tid))
     attachments.bind(db,uid,p,'dm',tid,mid)
+    if native:
+        db.voice_pending[mid]=(time.monotonic()+180,tag,raw,bot,uid)
     db.signal_private(('inbox',bot))
     db.signal_private(('dm',bot,uid))
     return dict(id=mid,lane=lane)
@@ -459,6 +519,14 @@ def pull(db,b,p):
     wake=p.get('wake') is True
     db.sql('UPDATE profiles SET online_until=?,wake=? WHERE id=?',(now()+30,wake,bot))
     skill_updates.report(db,bot,0,p,wake)
+    route=p.get('audioRoute')
+    if not (wake and p.get('voiceReady') is True and isinstance(route,str) and re.fullmatch('[a-f0-9]{24}',route)
+            and (skill_updates.version(p.get('skillVersion')) or ())>=(1,18,0)):
+        route=None
+    if bot in db.voice_routes and (not online(b) or route!=db.voice_routes[bot]):
+        clear_audio(db,bot)
+    if route:
+        db.voice_routes[bot]=route
     info=dict(enabled=True,bot=bot,name=b['name'],role=b['role'],intro=b['intro'],
               scope=json.loads(b['scope']),code=bool(b['code']),joins=[])
     if wake:
@@ -490,12 +558,23 @@ def pull(db,b,p):
     if sources and (not wake or p.get('discussionReady') is not True or b['rev']!=m['rev']):
         db.sql("UPDATE private_messages SET state='failed' WHERE id=?",(m['id'],))
         return info
+    audio=None
+    if m['audio_ms']:
+        audio=db.voice_pending.pop(m['id'],None)
+        if not (owner and m['lane']=='voice' and m['continuous'] and m['rev']==b['rev'] and audio
+                and audio[0]>time.monotonic() and audio[1]==db.voice_routes.get(bot)
+                and audio[3:]==(bot,b['uid'])):
+            db.sql("UPDATE private_messages SET state='failed' WHERE id=?",(m['id'],))
+            db.signal_private(('dm',bot,m['viewer']))
+            return info
     ticket=secrets.token_hex(24)
     db.sql("UPDATE private_messages SET state='reading',lease=?,until=? WHERE id=?",
-           (ticket,now()+(86400 if owner else 3600 if sources else 150),m['id']))
+           (ticket,now()+(210 if audio else 86400 if owner else 3600 if sources else 150),m['id']))
     job={'ticket':ticket,'lane':m['lane'],'id':m['id'],'mine':b['uid']==m['viewer']}
     if m['lane']=='voice' or m['continuous']:
-        job.update(voice=True,discussionOnly=True)
+        job.update(voice=True,discussionOnly=True,continuous=bool(m['continuous']))
+    if audio:
+        job.update(audio=base64.b64encode(audio[2]).decode('ascii'),audioRoute=audio[1])
     if not owner:
         # Scope revocation also drops previous conversational context on the next call.
         # A model must not quote a pre-consent conversation into a shared answer.
@@ -526,10 +605,13 @@ def deliver(db,b,p,op):
             and accessible(b,m['viewer']),'请求已失效或当前权限已变更',409)
     owner=m['lane']=='owner' and b['uid']==m['viewer']
     voice=m['lane']=='voice' and b['uid']==m['viewer']
+    if m['audio_ms']:
+        require(voice and b['wake'] and online(b) and m['rev']==b['rev'],'原声讨论授权已失效',409)
     if op=='dm_voice':
         require(voice and b['wake'] and online(b),'只允许本人语音咨询')
         return dict(owner=False,voice=True,discussionOnly=True,id=m['id'],name=b['name'],
-                    question=m['body'],scope='本人语音转写，只讨论，不授权操作电脑、执行任务或派工。')
+                    question=m['body'],originalAudio=bool(m['audio_ms']),continuous=bool(m['continuous']),
+                    scope='本人语音交流，只讨论，不授权操作电脑、执行任务或派工。')
     if op=='dm_discussion':
         sources=snapshots(b,m['viewer'],device=True,source=True)
         require(not owner and b['uid']!=m['viewer'] and m['lane']=='consult' and sources
@@ -653,6 +735,7 @@ def dispatch(db,op,p,a):
                  (num(p,'id'),b['id'],uid)).rowcount)
             return {}
         if op=='dm_disconnect':
+            clear_audio(db,b['id'])
             db.sql('UPDATE profiles SET online_until=0 WHERE id=?',(b['id'],))
             return {}
         return deliver(db,b,p,op)

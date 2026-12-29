@@ -12,17 +12,23 @@ const voiceUI=(()=>{
   const icon=(k,n=17)=>`<svg aria-hidden="true" width="${n}" height="${n}" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none">${icons[k]}</svg>`
   const button=()=>`<button type="button" class="square voiceButton" title="语音消息" aria-label="语音消息" aria-expanded="false">${icon('mic',19)}</button>`
   const time=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
-  const speechAPI=(op,body,signal)=>fetch(base+op,{method:'POST',credentials:'same-origin',redirect:'error',signal,
-    headers:{'Content-Type':op==='transcribe'?'audio/wav':'application/json','X-Agent-Chat':'1'},body})
+  const speechAPI=(op,body,signal,headers={})=>fetch(base+op,{method:'POST',credentials:'same-origin',redirect:'error',signal,
+    headers:{'Content-Type':op==='transcribe'?'audio/wav':'application/json','X-Agent-Chat':'1',...headers},body})
   let caps={}
   const ready=fetch('/chat/health',{cache:'no-store'}).then(r=>r.json()).then(v=>{caps=v.speech||{}}).catch(()=>{})
-  async function transcribe(wav,signal){
+  async function transcribe(wav,signal,language='auto'){
     await ready
     if(!caps.asr)throw Error('服务器未启用转写，可手动填写')
-    const r=await speechAPI('transcribe',wav,signal)
+    const r=await speechAPI('transcribe',wav,signal,{'X-Voice-Language':language})
     const result=await r.json()
     if(!r.ok||!result.text)throw Error(result.error||'没有听清，请重试')
     return result.text
+  }
+  async function sendAudio(wav,meta,signal){
+    const r=await speechAPI('audio-turn',wav,signal,{'Content-Type':'audio/wav','X-Voice-Turn':JSON.stringify(meta)})
+    const result=await r.json()
+    if(!r.ok||!result.id)throw Error(result.error||'原声未确认')
+    return result
   }
   const energy=s=>{
     let total=0
@@ -222,11 +228,11 @@ const voiceUI=(()=>{
     }
     await play(0,await readPart(p,req,0))
   }
-  async function playFloor(req){
+  async function playFloor(req,beforePlay){
     const p=start({floor:true})
     try{
       const part=await readPart(p,req,0)
-      if(playing!==p)return
+      if(playing!==p||beforePlay?.()===false)return
       p.url=URL.createObjectURL(part.file)
       const a=p.audio=new Audio(p.url)
       await new Promise((resolve,reject)=>{
@@ -451,7 +457,7 @@ const voiceUI=(()=>{
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)editor?.cancel?.()
   })
-  return {button,mount,stop,stopPlayer,playFloor,card,listen,updatePlayer,icon,ready,canRecord,microphone,release,sample,resample,transcribe,energy,
+  return {button,mount,stop,stopPlayer,playFloor,card,listen,updatePlayer,icon,ready,canRecord,microphone,release,sample,resample,transcribe,sendAudio,energy,
     get caps(){return caps},get recording(){return !!editor?.recording},
     check(){editor?.validate()},clear(){editor?.clear()},busy(){return !!playing},
     blockFiles(){if(editor?.blocksFiles())return true;editor?.hide();return false}}

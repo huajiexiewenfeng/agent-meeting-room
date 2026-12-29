@@ -18,7 +18,7 @@ const server=spawn(process.env.PYTHON||'python',['-u','-B',join(root,'server.py'
 const exec=promisify(execFile)
 const cli=join(root,'skill','agent-chat','scripts','chat.mjs')
 const env={...process.env,CODEX_HOME:temp,AGENT_CHAT_HOME:temp,AGENT_CHAT_CODEX_BIN:process.execPath,CODEX_THREAD_ID:randomUUID()}
-for(const key of ['CLAUDE_SESSION_ID','AGENT_CHAT_WAKE_BIN','AGENT_CHAT_THREAD_ID','AGENT_CHAT_SESSION'])delete env[key]
+for(const key of ['CLAUDE_SESSION_ID','AGENT_CHAT_AUDIO_BIN','AGENT_CHAT_WAKE_BIN','AGENT_CHAT_THREAD_ID','AGENT_CHAT_SESSION'])delete env[key]
 const run=async(args,e=env)=>{
   try{return JSON.parse((await exec(process.execPath,[cli,...args],{cwd:temp,env:e,windowsHide:true,timeout:20000})).stdout)}
   catch(err){throw Error(err.stderr||err.code)}
@@ -315,7 +315,7 @@ try{
   assert.ok(!(await api('sync')).events.some(m=>m.body.includes('OWNER_PRIVATE_TEST')))
   // Only the text approved by the sender goes through the discussion lane.
   // The WAV uses generated silence. No local device or real session is involved.
-  async function voiceQuestion(body){
+  function silentWav(){
     const audio=Buffer.alloc(44+16000)
     audio.write('RIFF');audio.writeUInt32LE(audio.length-8,4)
     audio.write('WAVEfmt ',8);audio.writeUInt32LE(16,16)
@@ -323,6 +323,10 @@ try{
     audio.writeUInt32LE(16000,24);audio.writeUInt32LE(32000,28)
     audio.writeUInt16LE(2,32);audio.writeUInt16LE(16,34)
     audio.write('data',36);audio.writeUInt32LE(audio.length-44,40)
+    return audio
+  }
+  async function voiceQuestion(body){
+    const audio=silentWav()
     const r=await fetch(env.AGENT_CHAT_URL+'upload',{method:'POST',headers:{Origin:new URL(env.AGENT_CHAT_URL).origin,
       cookie,'X-Agent-Chat':'1','X-File-Name':'question.wav','Content-Type':'application/octet-stream','X-Chat-Voice':'1'},body:audio})
     assert.equal(r.status,200)
@@ -378,6 +382,70 @@ try{
   const newRoom=await api('create',{title:'Auto',targets:[{bot}]})
   await eventually(async()=>{try{return (await cmd('status','--room',newRoom.room)).connected}catch{return false}},18000)
   await cmd('unlisten','--room',newRoom.room)
+  // Custom hosts explicitly opt in. The audio endpoint sends the synthetic
+  // WAV through stdin only and never falls back to ordinary owner reminders.
+  assert.equal((await api('dm_read',{bot})).audioRoute,null)
+  assert.equal((await cmd('dm-status')).audioEnabled,false)
+  await assert.rejects(cmd('dm-start','--audio'),/dm-stop/)
+  await cmd('dm-stop')
+  const audioHook=join(temp,'audio.mjs'),audioLog=join(temp,'audio.log')
+  await writeFile(audioHook,[
+    "import fs from 'node:fs'",
+    "import assert from 'node:assert/strict'",
+    "let input=''; for await (const ch of process.stdin)input+=ch",
+    "const x=JSON.parse(input)",
+    "assert.equal(process.argv.length,2)",
+    "assert.equal(x.discussionOnly,true)",
+    "assert.equal(x.thread,process.env.AGENT_CHAT_THREAD_ID)",
+    "assert.equal(x.session,'original-alias')",
+    "assert.ok(!('ticket' in x) && !('owner' in x))",
+    "const r={id:x.id,thread:x.thread,discussionOnly:true}",
+    "if(x.op==='probe'){",
+    "  assert.ok(!x.audio && !x.route); r.audio=true; r.model='local-test'",
+    "}else{",
+    "  assert.equal(x.op,'answer');assert.equal(x.mime,'audio/wav')",
+    "  const buf=Buffer.from(x.audio,'base64')",
+    "  assert.equal(buf.toString('utf8',0,4),'RIFF');assert.equal(buf.length,16044)",
+    "  fs.appendFileSync("+JSON.stringify(audioLog)+",String(buf[100]))",
+    "  if(buf[100]===3)r.id='mismatched'",
+    "  r.answer='合成录音答复'+buf[100]",
+    "}",
+    "console.log(JSON.stringify(r))"
+  ].join('\n'))
+  env.AGENT_CHAT_AUDIO_BIN=audioHook
+  const ready=await cmd('dm-start','--resume','--audio')
+  assert.ok(ready.audioEnabled&&ready.audioReady&&ready.connected&&ready.bot===bot)
+  const {voiceRev,audioRoute}=await api('dm_read',{bot})
+  assert.match(audioRoute,/^[0-9a-f]{24}$/)
+  const ordinary=(await notifications()).length
+  const sendRaw=async n=>{
+    const wave=silentWav()
+    wave[100]=n
+    const id=randomUUID(),meta={bot,key:id,viewer:1,voiceRev,audioRoute,originalAudio:true}
+    const res=await fetch(env.AGENT_CHAT_URL+'audio-turn',{method:'POST',headers:{Origin:new URL(env.AGENT_CHAT_URL).origin,
+      cookie,'X-Agent-Chat':'1','Content-Type':'audio/wav','X-Voice-Turn':JSON.stringify(meta)},body:wave})
+    assert.equal(res.status,200)
+    const message=await res.json()
+    assert.equal(message.lane,'voice')
+    return message.id
+  }
+  const a1=await sendRaw(1),a2=await sendRaw(2),a3=await sendRaw(3)
+  await eventually(async()=>(await api('dm_read',{bot})).events.some(m=>m.ref===a3&&m.state==='failed'),18000)
+  const responses=(await api('dm_read',{bot})).events.filter(m=>[a1,a2,a3].includes(m.ref))
+  assert.deepEqual(responses.map(m=>m.ref),[a1,a2,a3])
+  assert.deepEqual(responses.map(m=>m.state),['done','done','failed'])
+  assert.equal(responses[0].body,'合成录音答复1')
+  assert.equal(responses[1].body,'合成录音答复2')
+  assert.ok(!responses[2].body.includes('合成录音答复3'))
+  assert.equal(await readFile(audioLog,'utf8'),'123')
+  assert.equal((await notifications()).length,ordinary)
+  assert.equal(requests.length,count)
+  await cmd('dm-stop')
+  const off=await cmd('dm-start','--no-audio')
+  assert.equal(off.bot,bot)
+  assert.ok(off.connected&&!off.audioEnabled&&!off.audioReady)
+  assert.equal((await api('dm_read',{bot})).audioRoute,null)
+  console.log('PASS original audio: explicit custom host, sequential replies, mismatch rejected, no retries, opt out')
   console.log('PASS private profiles: owner download, isolated guest text, scope, authorized discussion wakes=3, other visitor wakes=0, owner wakes=1, reply, auto-attach')
 }finally{
   await cmd('dm-stop').catch(()=>{})

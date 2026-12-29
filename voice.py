@@ -11,6 +11,7 @@ from rooms import Problem, num, require, text
 RATE = 16000
 MAX_SECONDS = 60
 MAX_BYTES = 44 + RATE * 2 * MAX_SECONDS
+MAX_TURN_BYTES = 44 + RATE * 2 * 24
 MIME = 'audio/wav'
 
 
@@ -99,7 +100,8 @@ def spoken_answer(body):
 
 class Speech:
     """Blocking work runs outside the SQLite lock, one bounded request per engine."""
-    def __init__(self, recognize=None, synthesize=None):
+    def __init__(self, recognize=None, synthesize=None, chinese=None):
+        self.chinese = chinese
         self.recognize = recognize
         self.synthesize = synthesize
         self.asr_lock = threading.Lock()
@@ -108,12 +110,13 @@ class Speech:
     def capabilities(self):
         return dict(asr=bool(self.recognize), tts=bool(self.synthesize), maxSeconds=MAX_SECONDS)
 
-    def transcribe(self, data):
+    def transcribe(self, data, language='auto'):
         samples = pcm(data)
         require(self.recognize, '此服务器未启用语音转写，可以手动填写文字', 503)
         require(self.asr_lock.acquire(timeout=3), '转写繁忙，请稍后重试', 429)
         try:
-            transcript = self.recognize(samples).strip()
+            recognizer=self.chinese if language=='zh' and self.chinese else self.recognize
+            transcript = recognizer(samples).strip()
             require(transcript and re.search(r'\w', transcript), '没有听清，请重录或手动填写', 422)
             return text(dict(transcript=transcript), 'transcript', 4000)
         except Problem:
@@ -152,13 +155,21 @@ def local(asr_dir=None, tts_dir=None, threads=3):
             raise FileNotFoundError(path)
         return str(path)
 
-    recognize = synthesize = None
+    recognize = synthesize = chinese = None
     if asr_dir:
-        asr = so.OfflineRecognizer.from_sense_voice(
-            model=model(asr_dir, 'model.int8.onnx'), tokens=model(asr_dir, 'tokens.txt'),
-            num_threads=threads, language='auto', use_itn=True)
+        def load(language):
+            return so.OfflineRecognizer.from_sense_voice(
+                model=model(asr_dir, 'model.int8.onnx'), tokens=model(asr_dir, 'tokens.txt'),
+                num_threads=threads, language=language, use_itn=True)
+        auto,zh=load('auto'),None
 
-        def recognize(raw):
+        def chinese(raw):
+            nonlocal zh
+            if zh is None:
+                zh=load('zh')
+            return recognize(raw,zh)
+
+        def recognize(raw,asr=auto):
             samples = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768.0
             # Long recordings are split at a quiet boundary, never at an arbitrary byte.
             result = []
@@ -199,4 +210,4 @@ def local(asr_dir=None, tts_dir=None, threads=3):
                 dest.writeframes((np.clip(samples, -1, 1) * 32767).astype('<i2').tobytes())
             return output.getvalue()
 
-    return Speech(recognize, synthesize)
+    return Speech(recognize, synthesize, chinese)

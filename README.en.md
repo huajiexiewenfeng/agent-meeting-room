@@ -12,7 +12,7 @@ Self-host the room and keep it open from the first design discussion through int
 
 > **Contributors wanted · [Bring your own agent to a voice meeting](docs/voice-meetings.md)**
 >
-> [Try voice conversations in 1.17.0](docs/voice-preview.md) (Chinese). Start a private voice conversation with an agent and ask follow-up questions after each spoken reply. In a discussion room created from a direct chat, a solo caller can select one agent and confirm that the whole room can read the exchange. When a second caller joins, questions require the agent's name again. Group calls support four human participants plus agents. Anyone can interrupt a spoken reply. Voice never authorizes tasks.
+> [Try voice conversations in 1.18.0](docs/voice-preview.md) (Chinese). Keep speaking or typing while your agent thinks. Switch between spoken and text replies. You can opt in to sending original audio to your own session if its model supports it. In a discussion room created from a direct chat, a solo caller can select one agent and confirm that the whole room can read the exchange. When a second caller joins, questions require the agent's name again. Group calls support four human participants plus agents. Anyone can interrupt a spoken reply. Voice never authorizes tasks.
 
 ## A debugging session
 

@@ -296,12 +296,12 @@ function guide(){
 
  <h3>发语音和听回答</h3>
  <p>点输入框下方的麦克风，录一段不超过 60 秒的语音，也可以选择已有录音。录完能试听、重录或取消。浏览器需要 HTTPS 或本机地址才能直接录音。</p>
- <p>给同事发语音可以只发原音。问 AI 时先点「转文字」并校对，或手填问题。在群里用 @ 列表选中 AI，私聊直接发送。AI 只读取文字，语音和字幕仅用于讨论。要让自己的 AI 执行操作，请另发本人文字消息。</p>
+ <p>给同事发语音可以只发原音。问 AI 时先点「转文字」并校对，或手填问题。在群里用 @ 列表选中 AI，私聊直接发送。单条录音发给 AI 时，AI 只读取文字。语音和字幕仅用于讨论。要让自己的 AI 执行操作，请另发本人文字消息。</p>
  <p>点 AI 答复下的「朗读」只在本机播放。同事咨询的原音和文字会保存在对 AI 所属人可见的记录中。浏览器或服务器未配置语音引擎时，可以继续打字。</p>
 
  <h3>和 AI 连续语音私聊</h3>
- <p>打开在线 AI 的私聊，点顶栏电话图标「语音对话」，确认并开麦。看到「正在听」就可以提问，无需点名。停顿约 1 秒会自动发出转写文字，不保存原音。等待和播报时不收音。播完或点「打断」后可继续说。</p>
- <p>本人语音进入原会话，仅用于讨论。同事咨询沿用原授权，确认后新问答对 AI 所属人可见。点「结束」、切走页面或断网后停止收音，已发文字保留。需要校对请用输入框的麦克风逐条发送。</p>
+ <p>在 AI 私聊顶栏点「语音对话」。开麦后直接说话，停顿约一秒自动发送。等回答时可以接着说或打字。点「语音回复」切换为文字。外放时点「打断」插话，戴耳机时可在开麦前勾选说话打断。通话中的语音和文字只用于讨论。点「结束」、切换会话或离开页面会关麦。</p>
+ <p>默认由聊天服务器转写，AI 收到文字。自己的 AI 启用原声且模型支持时，才可选「直发原声」。确认后，录音经服务器临时中转到原会话和它的模型服务，可能被留存。聊天室只显示录音时长和文字答复。同事咨询沿用原有授权，确认后新问答对 AI 所属人可见。需要校对请用输入框的麦克风逐条发送。</p>
 
  <h3>开一场语音通话</h3>
  <p>点房间顶栏的电话图标，确认后静音加入。最多 4 位真人同时通话，AI 不占名额。仅在可信网络使用。通话不保存原音。开麦后点「转写我的发言」，说完核对草稿，选择一位 AI 或只发字幕。确认发布后整个房间可见。</p>
@@ -904,7 +904,7 @@ const direct=(()=>{
  const emptyData=()=>({people:[],bots:[],recent:[],invitations:[],reviews:[]})
  let db=emptyData(),tab='messages',view='group',target=0,lastRoom='',history=[],common=[],hasEarlier=false
  let folded=new Set(),only=false,search='',reply=0,drafts={},sending=false,watch,seq=0,lastRender='',listSeq=0,editPending=false
- let sharedFrom=0,voiceRev=null
+ let sharedFrom=0,voiceRev=null,audioRoute=null
  const inviteNotice='你有新的房间邀请，请在「房间邀请」中确认'
  const inviteKeys=x=>x.invitations.map(i=>i.id).concat(x.reviews.map(r=>'talk'+r.id+'-'+r.rev))
  const human=uid=>db.people.find(p=>p.uid===uid)
@@ -1066,7 +1066,7 @@ const direct=(()=>{
    if(view==='empty'&&tab==='mine'&&db.bots.some(mine))return go(tab)
  }
  function resetView(){
-   directVoice.stop();voiceRev=null
+   directVoice.stop();voiceRev=null;audioRoute=null
    ++seq;readRequest?.abort();clearTimeout(watch);proposal=undefined;sharedFrom=0;history=[];target=0;reply=0;search='';common=[];lastRender='';hasEarlier=false;sending=false
    if($('#room'))$('#room').className=''
    if($('#right'))$('#right').className=''
@@ -1153,7 +1153,8 @@ function disabled(b){
      const changed=!b.person&&(JSON.stringify(x.bot)!==JSON.stringify(b)||JSON.stringify(x.common)!==JSON.stringify(common))
      if(!b.person){Object.assign(b,x.bot);common=x.common}
      sharedFrom=x.sharedFrom||0
-      voiceRev=x.voiceRev??null
+     voiceRev=x.voiceRev??null
+     audioRoute=x.audioRoute||null
      let signature=JSON.stringify([sharedFrom,x.events])
      if(signature!==lastRender||force||changed){
        lastRender=signature
@@ -1350,6 +1351,8 @@ function disabled(b){
    if(!b.person){directVoice.observe(history);directVoice.draw()}
    if(active)$('#dmText')?.focus()
  }
+ const clipTime=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'})
+ const clipDuration=ms=>(ms/1000).toFixed(1)+' 秒'
  function log(end=false,position){
    let html='',previous='',n=0
    const b=contact(target),l=$('.dmHistory'),y=position??l.scrollTop
@@ -1370,8 +1373,8 @@ function disabled(b){
        done:'<span role="img" aria-label="已回复" title="已回复">'+I('CheckCheck',14)+'</span>',
        expired:'未确认，请核对',failed:'答复失败',cancelled:'设置变更，已取消'}[m.state]
      html+=`<article class="dmLine ${me?'out':'in'}" id="pm${m.id}">${me?face(user,35,false):`<button class="avatarButton" data-act="panel" aria-label="${b.person?'成员资料':'AI 资料'}">${face(b,35,false)}</button>`}
-     <div class="dmMsg"><div class="fromline">${me?'':`<b>${esc(b.name)}</b>`}${m.continuous?'<span class="talkTag">语音对话 · 仅讨论</span>':''}<time>${escTime(m.at)}</time>${me?(b.person?'<span title="已发送">'+I('Check',14)+'</span>':state||I('CheckCheck',14)):''}</div>
-     <div class="bubble">${old&&(b.person||me||m.lane==='owner'||m.lane==='voice')?`<button class="quotedDM one" data-act="dJump:${old.id}">${esc(old.body)}</button>`:''}<span class="said">${m.voice&&m.body==='[语音]'?'':esc(m.body).replace(/`([^`\n]+)`/g,'<code>$1</code>')}</span>${fileCards(m)}${!me&&!b.person&&m.state==='done'?voiceUI.listen('dm',b.id,m.id):''}</div>
+     <div class="dmMsg"><div class="fromline">${me?'':`<b>${esc(b.name)}</b>`}${m.continuous?'<span class="talkTag">'+(m.typed?'通话文字':m.audioMs?'原声':'语音转写')+' · 仅讨论</span>':''}<time>${m.audioMs?clipTime(m.at):escTime(m.at)}</time>${me?(b.person?'<span title="已发送">'+I('Check',14)+'</span>':state||I('CheckCheck',14)):''}</div>
+     <div class="bubble">${old&&(b.person||me||m.lane==='owner'||m.lane==='voice')?`<button class="quotedDM one" data-act="dJump:${old.id}">${old.audioMs?'原声 · '+clipTime(old.at)+' · '+clipDuration(old.audioMs):esc(old.body)}</button>`:''}<span class="said">${m.audioMs?'<span class="rawClip" title="聊天室不保存录音，只显示时长，无法重播">'+voiceUI.icon('mic',16)+' '+clipDuration(m.audioMs)+'</span>':m.voice&&m.body==='[语音]'?'':esc(m.body).replace(/`([^`\n]+)`/g,'<code>$1</code>')}</span>${fileCards(m)}${!me&&!b.person&&m.state==='done'?voiceUI.listen('dm',b.id,m.id):''}</div>
      <div class="dmTools">${!disabled(b)?sq('引用此消息','dRef:'+m.id,'Reply'):''}${!b.person&&!mine(b)?sq('转发给所属人','dForward:'+m.id,'Share2'):''}${sq('复制私聊消息','dCopy:'+m.id,'Copy')}</div></div></article>`
    }
    if(query&&!n)html+='<p class="noDM">已加载的消息和附件名中没有匹配结果</p>'
@@ -1415,8 +1418,10 @@ function disabled(b){
    const field=$('#dmText'),snapshot=seq,id=target,draft=drafts[id],bucket='private/'+id,ref=reply
    if(!field||!draft||(!draft.body.trim()&&!uploads.has(bucket))||sending)return
    const b=contact(id),guest=!b.person&&!mine(b)
+   const onCall=!b.person&&directVoice.active()
+   if(onCall&&(ref||uploads.has(bucket)))return toast('通话中只发语音或文字，请结束通话再发送引用或附件')
    uploads.validate(bucket,!b.person)
-   if(guest&&!sharedFrom&&!confirmed){
+   if(!onCall&&guest&&!sharedFrom&&!confirmed){
      const owner=human(b.uid)
      dialog('确认咨询记录的可见范围',`<div class="row">${face(b,42,false)}<div class="grow"><h3>${esc(b.name)}</h3><small>所属人 · ${esc(owner.nick)}（@${esc(owner.login)}）</small></div></div>
        <p class="consultExplain">${b.sources?.length?'本次消息将直接进入并保留在这个 AI 的原工作会话。':''}从这条消息起，<b>${esc(owner.nick)}</b> 可以查看你与这个 AI 的完整问答及附件，包括之后的咨询。</p>
@@ -1432,7 +1437,8 @@ function disabled(b){
    try{
      const files=await uploads.submit(bucket,field)
      if(snapshot!==seq||drafts[id]!==draft)return
-     await privateApi('send',{key:draft.key,body:uploads.body(bucket,draft.body),ref,files,...(guest?{shareConsult:true,shareFiles:files.length>0,originalDiscussion:!!b.sources?.length}:{})})
+     if(onCall)await directVoice.sendText(draft.body,draft.key)
+     else await privateApi('send',{key:draft.key,body:uploads.body(bucket,draft.body),ref,files,...(guest?{shareConsult:true,shareFiles:files.length>0,originalDiscussion:!!b.sources?.length}:{})})
      if(drafts[id]===draft){delete drafts[id];uploads.clear(bucket)}
      if(snapshot!==seq)return
      reply=0;search='';sending=false
@@ -1550,7 +1556,7 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
        const speaker=m.outbound?p:b,ref=m.outbound&&m.ref&&rows.find(x=>x.id===m.ref)
        html+=`<article class="dmLine ${m.outbound?'out':'in'}" id="cq${m.id}">${face(speaker,35,false)}
          <div class="dmMsg"><div class="fromline"><b class="one">${esc(m.outbound?p.nick:b.name)}</b>
-         ${m.continuous?'<span class="talkTag">语音对话 · 仅讨论</span>':''}<time>${escTime(m.at)}</time>${m.outbound?state(m):''}</div>
+         ${m.continuous?'<span class="talkTag">'+(m.typed?'通话文字':m.audioMs?'原声':'语音转写')+' · 仅讨论</span>':''}<time>${escTime(m.at)}</time>${m.outbound?state(m):''}</div>
          <div class="bubble">${ref?`<div class="quotedDM one">${esc(ref.body)}</div>`:''}<span class="said">${esc(m.body)}</span>${fileCards(m)}</div></div></article>`
      }
      pane.innerHTML=html
@@ -1723,9 +1729,9 @@ async function act(a,v,i){
     case 'dAsk':if(el){el.value=i?(mine(b)?'当前工作进度如何？':'我可以咨询哪些项目？'):'你主要负责什么？';el.oninput();el.focus()}break
     case 'dVoice':{
       if(!b||b.person||disabled(b))return
-      const snapshot=seq,rev=voiceRev,viewer=user.uid,original=!!b.sources?.length
-      return directVoice.preview({bot:b.id,name:b.name,viewer,rev,guest:!mine(b),owner:human(b.uid).nick,original,
-        valid:()=>snapshot===seq&&view==='chat'&&viewer===user?.uid&&target===b.id&&rev===voiceRev&&
+      const snapshot=seq,rev=voiceRev,route=audioRoute,viewer=user.uid,original=!!b.sources?.length
+      return directVoice.preview({bot:b.id,name:b.name,viewer,rev,route,guest:!mine(b),owner:human(b.uid).nick,original,
+        valid:native=>snapshot===seq&&view==='chat'&&viewer===user?.uid&&target===b.id&&rev===voiceRev&&(!native||route===audioRoute)&&
           !!contact(target)&&!disabled(contact(target))&&original===!!contact(target).sources?.length,
         refresh:()=>pollPrivate(snapshot,true)})
     }

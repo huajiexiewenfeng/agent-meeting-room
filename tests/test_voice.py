@@ -1,6 +1,7 @@
 """Synthetic audio only. No microphone, network accounts or model required."""
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
+import base64
 import json
 import pathlib
 import struct
@@ -11,6 +12,7 @@ import unittest
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
 import attachments
+import direct
 from rooms import Problem, token
 from server import make_server, VERSION
 import voice
@@ -58,9 +60,10 @@ class Voice(unittest.TestCase):
         with self.db.cv,self.db.db:
             return attachments.upload(self.db,uid,'record.wav',recording(),recording=True)['id']
 
-    def http(self,route,body=None,uid=None,kind='audio/wav',origin=True):
+    def http(self,route,body=None,uid=None,kind='audio/wav',origin=True,extra=None):
         connection=HTTPConnection('127.0.0.1',self.service.server_port,timeout=5)
         headers={'X-Agent-Chat':'1','Content-Type':kind}
+        if extra:headers.update(extra)
         if uid:headers['Cookie']='achat='+uid
         if origin:headers['Origin']=self.service.origin
         if isinstance(body,dict):
@@ -209,6 +212,115 @@ class Voice(unittest.TestCase):
         req.update(id=reply['id'],question=normal['id'])
         self.assertEqual(404,self.http('speech',req,self.me)[0])
         self.assertEqual(200,self.http('speech',dict(scope='dm',bot=self.bot,id=reply['id']),self.me)[0])
+
+    def test_voice_note_grant_and_original_audio_are_owner_only(self):
+        tag='f'*24
+        self.pull(audioRoute=tag)
+        owner=self.ask(self.me,'dm_read',bot=self.bot)
+        self.assertEqual(tag,owner['audioRoute'])
+        self.assertFalse(self.ask(self.peer,'dm_read',bot=self.bot).get('audioRoute'))
+        form=dict(originalAudio=True,audioRoute=tag,body='',_wave=recording())
+        for patch in [dict(originalAudio=False),dict(audioRoute='e'*24),dict(_wave='x'),
+                      dict(_wave=recording(25)),dict(body='do this'),dict(_wave=b'invalid'),
+                      dict(typed=True),dict(files=[self.file()])]:
+            with self.assertRaises(Problem):self.turn(self.me,**{**form,**patch})
+        with self.assertRaises(Problem):self.turn(self.peer,shareConsult=True,**form)
+        sent=self.turn(self.me,lane='owner',**form)
+        self.assertEqual(sent,self.turn(self.me,**form))
+        self.assertEqual('voice',sent['lane'])
+        msg=self.ask(self.me,'dm_read',bot=self.bot)['events'][0]
+        self.assertTrue(msg['continuous'])
+        self.assertEqual(1000,msg['audioMs'])
+        self.assertNotIn('files',msg)
+        self.assertNotIn('UklG',json.dumps(msg))
+        self.assertEqual(0,self.db.get("SELECT count(*) AS n FROM attachments")['n'])
+        job=self.pull(audioRoute=tag)['job']
+        self.assertTrue(job['discussionOnly'])
+        self.assertEqual(recording(),base64.b64decode(job['audio']))
+        self.assertFalse(self.db.voice_pending)
+        with self.assertRaises(Problem):self.ask(self.ai,'dm_owner',ticket=job['ticket'])
+        claim=self.ask(self.ai,'dm_voice',ticket=job['ticket'])
+        self.assertTrue(claim['originalAudio'])
+        self.assertNotIn('audio',claim)
+        self.assertNotIn('job',self.pull(audioRoute=tag))
+        self.ask(self.ai,'dm_result',ticket=job['ticket'],body='收到',lane='voice')
+        with self.assertRaises(Problem):self.ask(self.ai,'dm_result',ticket=job['ticket'],body='重复',lane='voice')
+
+    def test_direct_audio_endpoint_validates_origin_account_wav_consent_and_target(self):
+        tag='f'*24
+        self.pull(heart=True,audioRoute=tag,skillVersion='1.17.0')
+        self.assertFalse(self.ask(self.me,'dm_read',bot=self.bot).get('audioRoute'))
+        self.pull(heart=True,audioRoute=tag)
+        rev=self.ask(self.me,'dm_read',bot=self.bot)['voiceRev']
+        meta=dict(viewer=1,bot=self.bot,key='only-one',voiceRev=rev,audioRoute=tag,originalAudio=True)
+        self.start()
+        def post(sender=None,body=None,origin=True,kind='audio/wav',patch=None):
+            return self.http('audio-turn',recording() if body is None else body,sender,kind,origin,
+                             extra={'X-Voice-Turn':json.dumps({**meta,**(patch or {})})})
+        for args in [dict(origin=False),dict(patch={'originalAudio':False}),dict(patch={'lane':'owner'}),
+                     dict(patch={'audioRoute':'e'*24}),dict(patch={'viewer':2}),dict(kind='text/plain'),
+                     dict(body=recording(25)),dict(body=b'not a valid wave'*40)]:
+            self.assertTrue(400<=post(self.me,**args)[0]<500)
+        self.assertEqual(401,post()[0])
+        self.assertEqual(403,post(self.peer,patch=dict(viewer=2))[0])
+        self.assertEqual([],self.ask(self.me,'dm_read',bot=self.bot)['events'])
+        status,_,raw=post(self.me)
+        self.assertEqual(200,status)
+        self.assertEqual('voice',json.loads(raw)['lane'])
+        self.assertNotIn(b'UklG',raw)
+        self.assertEqual(recording(),base64.b64decode(self.pull(audioRoute=tag)['job']['audio']))
+
+    def test_stopped_expired_or_replaced_listener_releases_unclaimed_audio(self):
+        tag='3'*24
+        for reason in ['disconnect','heartbeat','route','elapsed','restart']:
+            self.pull(heart=True,audioRoute=tag)
+            mid=self.turn(self.me,key=reason,body='',originalAudio=True,audioRoute=tag,_wave=recording())['id']
+            self.assertIn(mid,self.db.voice_pending)
+            if reason=='disconnect':
+                self.ask(self.ai,'dm_disconnect')
+            elif reason=='heartbeat':
+                self.db.sql('UPDATE profiles SET online_until=0 WHERE id=?',(self.bot,))
+                self.pull(heart=True,audioRoute=tag)
+            elif reason=='route':
+                self.pull(heart=True,audioRoute='4'*24)
+            elif reason=='restart':
+                with self.db.cv,self.db.db:direct.setup(self.db)
+            else:
+                self.db.voice_pending[mid]=(time.monotonic()-1,*self.db.voice_pending[mid][1:])
+                with self.db.cv,self.db.db:direct.prune_audio(self.db)
+            self.assertNotIn(mid,self.db.voice_pending)
+            self.assertNotIn('job',self.pull(audioRoute=tag))
+            self.assertEqual('failed',self.db.get('SELECT state FROM private_messages WHERE id=?',mid)['state'])
+        # Consumed audio also has a finite lease. A late answer must not attach to a new question.
+        self.turn(self.me,key='claimed',body='',originalAudio=True,audioRoute=tag,_wave=recording())
+        job=self.pull(audioRoute=tag)['job']
+        self.db.sql("UPDATE private_messages SET until=0 WHERE id=?",(job['id'],))
+        with self.db.cv,self.db.db:direct.prune_audio(self.db)
+        with self.assertRaises(Problem):self.ask(self.ai,'dm_result',lane='voice',ticket=job['ticket'],body='过期')
+        self.assertEqual('expired',self.ask(self.me,'dm_read',bot=self.bot)['events'][-1]['state'])
+
+    def test_changed_listener_cannot_claim_audio_or_convert_it_to_text(self):
+        for i,other in enumerate(['b'*24,'']):
+            tag='a'*24
+            self.pull(audioRoute=tag)
+            self.turn(self.me,originalAudio=True,audioRoute=tag,_wave=recording(),body='',key='audio'+str(i))
+            self.assertNotIn('job',self.pull(audioRoute=other))
+            self.assertFalse(self.db.voice_pending)
+            self.assertEqual('failed',self.ask(self.me,'dm_read',bot=self.bot)['events'][-1]['state'])
+
+    def test_allow_speaking_or_typing_while_answer_pending(self):
+        self.turn(self.me)
+        first=self.pull()['job']
+        for i in range(3):
+            self.turn(self.me,body='补充'+str(i),typed=i==0,key='next'+str(i))
+        self.assertNotIn('job',self.pull())
+        self.ask(self.ai,'dm_result',ticket=first['ticket'],body='第一条',lane='voice')
+        for i in range(3):
+            job=self.pull()['job']
+            self.assertTrue(job['voice'] and job['discussionOnly'])
+            self.assertEqual('补充'+str(i),self.ask(self.ai,'dm_voice',ticket=job['ticket'])['question'])
+            self.ask(self.ai,'dm_result',ticket=job['ticket'],body='下一条',lane='voice')
+        self.assertTrue(self.ask(self.me,'dm_read',bot=self.bot)['events'][1]['typed'])
 
     def test_continuous_consult_requires_visibility_and_voice_capability(self):
         with self.assertRaises(Problem):self.turn(self.peer)
