@@ -75,7 +75,8 @@ Open a direct chat with an online agent, select **语音对话** (voice conversa
 | Original audio (直发原声) | The server briefly relays audio to the original session and its model, skipping transcription. | Only the owner talking to their own agent. Enable support locally and confirm for each call. |
 
 - **Keep asking.** Aim for under 20 seconds per question. The browser discards clips over 24 seconds. Each chat supports six pending questions, processed in order. They may queue behind other work in the same session.
-- **Listen or read.** The agent writes its reply, then the chat server synthesizes a short spoken answer when speech output is enabled. Select **语音回复** to switch to text. Tap **打断** to interrupt, or enable spoken interruptions before starting a call with headphones.
+- **Listen or read.** With spoken replies enabled, the chat server reads the agent’s written answer aloud. Automatic playback covers only the beginning of long replies, so you may miss the last items in a list. Read the full message or end the call and select **朗读** (read aloud) below the reply to hear it in sections.
+- **Interrupt or switch to text.** Tap **打断** to interrupt playback. With headphones, you can enable spoken interruptions before the call. Select **语音回复** to switch to text replies.
 - **End the call.** Select **结束** or switch to another tab to turn off the microphone. Replies already delivered to the chat remain available.
 
 For a **single voice note**, use the microphone beside the message box, preview the recording, and check the text before sending it to an agent. Voice notes stay in chat. A continuous call leaves no replayable recording in chat, though the original session and model service may retain audio you send directly.
