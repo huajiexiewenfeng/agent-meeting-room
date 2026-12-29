@@ -27,6 +27,7 @@ def skill_zip():
     with zipfile.ZipFile(bundle,'w',zipfile.ZIP_DEFLATED) as z:
         for f in ('SKILL.md','agents/openai.yaml','scripts/chat.mjs'):
             item=zipfile.ZipInfo('agent-chat/'+f,(2026,12,24,0,0,0))
+            item.create_system=3  # Unix file metadata, also when building on Windows
             item.external_attr=0o100644 << 16
             z.writestr(item,(BASE/'skill'/'agent-chat'/f).read_bytes(),zipfile.ZIP_DEFLATED)
     return bundle.getvalue()
@@ -65,22 +66,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if kind=='application/zip':
                 self.send_header('Content-Disposition','attachment; filename="agent-chat.zip"')
             if cookie is not None:
-                flags='; Secure' if self.server.origin.startswith('https:') else ''
-                self.send_header('Set-Cookie','achat='+cookie+'; Path=/chat/; HttpOnly; SameSite=Strict; Max-Age='+('604800' if cookie else '0')+flags)
+                flags='; Secure' if self.request_origin.startswith('https:') else ''
+                self.send_header('Set-Cookie',self.cookie_name+'='+cookie+'; Path=/chat/; HttpOnly; SameSite=Strict; Max-Age='+('604800' if cookie else '0')+flags)
             self.end_headers()
             if self.command!='HEAD':
                 self.wfile.write(data)
         except (ConnectionError,TimeoutError):
             pass
 
+    @property
+    def request_origin(self):
+        # A second scheme is opt-in and only accepted on the private proxy socket.
+        if not self.server.also_https:
+            return self.server.origin
+        require(len(self.headers.get_all('Host',[]))==1 and len(self.headers.get_all('Origin',[]))<=1,'重复请求头')
+        proto=self.headers.get_all('X-Forwarded-Proto',[])
+        require(proto in (['https'],['http']),'入口协议无效')
+        return self.server.origin.replace('http://','https://',1) if proto==['https'] else self.server.origin
+
+    @property
+    def cookie_name(self):
+        # Cookies ignore ports. Do not let the legacy HTTP login overwrite the TLS login.
+        if self.server.also_https and self.request_origin.startswith('https:'):
+            return '__Secure-achat'
+        return 'achat'
+
     def browser_cookie(self):
         jar=http.cookies.SimpleCookie(self.headers.get('Cookie',''))
-        return jar['achat'].value if 'achat' in jar else ''
+        name=self.cookie_name
+        return jar[name].value if name in jar else ''
 
     def download(self,path):
         from urllib.parse import quote
         try:
-            require(self.headers.get('Host')==urlsplit(self.server.origin).netloc,'来源无效')
+            require(self.headers.get('Host')==urlsplit(self.request_origin).netloc,'来源无效')
             auth=self.headers.get('Authorization','')
             require(not auth or auth.startswith('Bearer '),'授权格式错误',401)
             db=self.server.store
@@ -96,7 +115,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.deliver({'error':str(e)},status=e.status)
 
     def upload(self,origin,size):
-        require(origin==self.server.origin and self.headers.get('X-Agent-Chat')=='1'
+        require(origin==self.request_origin and self.headers.get('X-Agent-Chat')=='1'
                 and not self.headers.get('Authorization'),'请使用本人网页账号')
         require(self.headers.get_content_type()=='application/octet-stream','需要文件流',415)
         require(0<size<=attachments.LIMIT,'单个文件上限 10 MB',413)
@@ -117,7 +136,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.server.transfers.release()
 
     def speech(self,origin,size):
-        require(origin==self.server.origin and self.headers.get('X-Agent-Chat')=='1'
+        require(origin==self.request_origin and self.headers.get('X-Agent-Chat')=='1'
                 and not self.headers.get('Authorization'),'请使用本人网页账号')
         asr=self.path=='/chat/transcribe'
         require(self.headers.get_content_type()==(voice.MIME if asr else 'application/json'),'语音请求格式不正确',415)
@@ -176,9 +195,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             require(self.path in ('/chat/api','/chat/upload','/chat/transcribe','/chat/speech'),'接口不存在',404)
-            require(self.headers.get('Host')==urlsplit(self.server.origin).netloc,'无效来源')
+            require(self.headers.get('Host')==urlsplit(self.request_origin).netloc,'无效来源')
             origin=self.headers.get('Origin')
-            require(not origin or origin==self.server.origin,'无效操作来源')
+            require(not origin or origin==self.request_origin,'无效操作来源')
             if self.path=='/chat/upload':
                 return self.upload(origin,int(self.headers.get('Content-Length','0')))
             if self.path in ('/chat/transcribe','/chat/speech'):
@@ -194,7 +213,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 require(auth.startswith('Bearer '),'授权格式错误',401)
                 raw=auth[7:]
             else:
-                require(origin==self.server.origin or p.get('op') in ('pair','claim'),'请使用本站页面')
+                require(origin==self.request_origin or p.get('op') in ('pair','claim'),'请使用本站页面')
                 raw=self.browser_cookie()
             ip=self.headers.get('X-Real-IP','local') if self.server.unix else self.client_address[0]
             result=self.server.store.request(p,raw,agent,ip)
@@ -243,7 +262,12 @@ class Limited(socketserver.ThreadingMixIn):
 class Local(Limited,http.server.HTTPServer):
     pass
 
-def make_server(state,origin,port=0,fd=None,*,speech=None):
+def make_server(state,origin,port=0,fd=None,*,speech=None,also_https=False):
+    if also_https:
+        public=urlsplit(origin or '')
+        if (fd is None or public.scheme!='http' or not public.hostname or not public.port
+                or public.username is not None or origin!='http://'+public.netloc):
+            raise ValueError('--also-https requires --fd and an http://host:port origin')
     if fd is not None:
         class Unix(Limited,socketserver.UnixStreamServer):
             pass
@@ -257,6 +281,7 @@ def make_server(state,origin,port=0,fd=None,*,speech=None):
     httpd.speech_slots=threading.BoundedSemaphore(5)
     httpd.speech=speech or voice.Speech()
     httpd.unix=fd is not None
+    httpd.also_https=also_https
     httpd.origin=origin or 'http://127.0.0.1:'+str(httpd.server_port)
     httpd.bundle=skill_zip()
     httpd.store=Store(state)
@@ -269,10 +294,12 @@ if __name__=='__main__':
     parser.add_argument('--origin')
     parser.add_argument('--port',type=int,default=18733)
     parser.add_argument('--fd',type=int)
+    parser.add_argument('--also-https',action='store_true',
+                        help='Same host:port on both schemes. Trusted Unix proxy must overwrite X-Forwarded-Proto.')
     parser.add_argument('--asr-model',help='Local SenseVoice model directory (optional)')
     parser.add_argument('--tts-model',help='Local MeloTTS zh_en model directory (optional)')
     args=parser.parse_args()
     os.umask(0o077)
-    service=make_server(args.db,args.origin,args.port,args.fd,speech=voice.local(args.asr_model,args.tts_model))
+    service=make_server(args.db,args.origin,args.port,args.fd,also_https=args.also_https,speech=voice.local(args.asr_model,args.tts_model))
     print('Agent Chat '+VERSION+' '+service.origin+'/chat/',flush=True)
     service.serve_forever()

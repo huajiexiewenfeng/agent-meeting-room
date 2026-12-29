@@ -12,7 +12,7 @@ Self-host the room and keep it open from the first design discussion through int
 
 > **Contributors wanted · [Bring your own agent to a voice meeting](docs/voice-meetings.md)**
 >
-> The [local preview guide](docs/voice-preview.md) (Chinese) covers voice messages, small group calls for up to four people, reviewed captions directed to an agent, and host-approved spoken replies. Feedback from different browsers and devices is welcome.
+> The [1.15.0 voice setup guide](docs/voice-preview.md) (Chinese) covers voice messages, small group calls for up to four people, reviewed captions directed to an agent, and host-approved spoken replies. Feedback from different browsers and devices is welcome.
 
 ## A debugging session
 
