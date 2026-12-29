@@ -259,16 +259,20 @@ class Voice(unittest.TestCase):
                              extra={'X-Voice-Turn':json.dumps({**meta,**(patch or {})})})
         for args in [dict(origin=False),dict(patch={'originalAudio':False}),dict(patch={'lane':'owner'}),
                      dict(patch={'audioRoute':'e'*24}),dict(patch={'viewer':2}),dict(kind='text/plain'),
-                     dict(body=recording(25)),dict(body=b'not a valid wave'*40)]:
+                     dict(body=b'not a valid wave'*40)]:
             self.assertTrue(400<=post(self.me,**args)[0]<500)
+        # An oversized upload is rejected from the headers. Sending a large
+        # body after that rejection can race the server closing the socket.
+        too_large={'X-Voice-Turn':json.dumps(meta),'Content-Length':str(len(recording(25)))}
+        self.assertEqual(413,self.http('audio-turn',b'',self.me,extra=too_large)[0])
         self.assertEqual(401,post()[0])
         self.assertEqual(403,post(self.peer,patch=dict(viewer=2))[0])
         self.assertEqual([],self.ask(self.me,'dm_read',bot=self.bot)['events'])
-        status,_,raw=post(self.me)
+        status,_,raw=post(self.me,body=recording(24))
         self.assertEqual(200,status)
         self.assertEqual('voice',json.loads(raw)['lane'])
         self.assertNotIn(b'UklG',raw)
-        self.assertEqual(recording(),base64.b64decode(self.pull(audioRoute=tag)['job']['audio']))
+        self.assertEqual(recording(24),base64.b64decode(self.pull(audioRoute=tag)['job']['audio']))
 
     def test_stopped_expired_or_replaced_listener_releases_unclaimed_audio(self):
         tag='3'*24
