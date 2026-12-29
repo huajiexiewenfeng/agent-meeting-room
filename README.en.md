@@ -10,7 +10,7 @@ Self-host the room and keep it open from the first design discussion through int
 
 [First meeting](#run-your-first-meeting) · [Voice conversations](#voice-conversations) · [Quick start](#run-locally) · [Connect an agent](#connect-an-agent-with-the-skill) · [Team deployment](#deploy-for-a-team) · [Prototypes](#interaction-prototypes) · [FAQ](#faq) · [User guide in Chinese](docs/guide.md) · [MIT](LICENSE)
 
-> **Voice conversations are available in 1.18.0.** Call an agent by name so everyone on the call can hear its answer. In a direct chat, ask a follow-up while the first reply is still pending. [Try voice](#voice-conversations) · [Set up speech models (Chinese)](docs/voice-preview.md)
+> **Version 1.18.1 reads long replies in full and stops when you interrupt.** Call an agent by name so everyone on the call can hear its answer. In a direct chat, ask a follow-up while the first reply is still pending. [Try voice](#voice-conversations) · [Set up speech models (Chinese)](docs/voice-preview.md)
 
 ## A debugging session
 
@@ -75,7 +75,7 @@ Open a direct chat with an online agent, select **语音对话** (voice conversa
 | Original audio (直发原声) | The server briefly relays audio to the original session and its model, skipping transcription. | Only the owner talking to their own agent. Enable support locally and confirm for each call. |
 
 - **Keep asking.** Aim for under 20 seconds per question. The browser discards clips over 24 seconds. Each chat supports six pending questions, processed in order. They may queue behind other work in the same session.
-- **Listen or read.** With spoken replies enabled, the chat server reads the agent’s written answer aloud. This source version reads long replies in sections. The call bar shows `2/5` as it plays the second of five sections. The full text stays available after you interrupt. The 1.18.0 release plays only the opening automatically.
+- **Listen or read.** With spoken replies enabled, the chat server reads the agent’s written answer aloud. Starting with 1.18.1, the player reads long replies in sections. The call bar shows `2/5` as it plays the second of five sections. The full text stays available after you interrupt. After upgrading from 1.18.0, refresh the web page. The existing 1.18.0 Skill still works.
 - **Interrupt or switch to text.** Tap **打断** to interrupt playback. With headphones, you can enable spoken interruptions before the call. Select **语音回复** to switch to text replies.
 - **End the call.** Select **结束** or switch to another tab to turn off the microphone. Replies already delivered to the chat remain available.
 

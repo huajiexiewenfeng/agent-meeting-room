@@ -21,7 +21,7 @@ import skill_updates
 import voice
 
 BASE=Path(__file__).resolve().parent
-VERSION='1.18.0'
+VERSION='1.18.1'
 
 def skill_zip():
     bundle=io.BytesIO()
