@@ -4,11 +4,12 @@ import secrets
 import time
 from rooms import now, num, require, text, token
 import spoken
+import discussion
 
 CAPACITY = 4
 LEASE = 20
 OPS = {'call_join','call_poll','call_signal','call_mute','call_caption','call_leave','call_floor'}
-OPS.update({'call_auto','call_listen','call_ask','call_talking','call_played'})
+OPS.update({'call_auto','call_listen','call_ask','call_talking','call_played','call_focus'})
 WAIT_FOR_AI = 150
 MAX_WAITING = 8
 
@@ -29,12 +30,13 @@ class Calls:
         # Consent belongs to this call, phase, host and each individual microphone.
         c.update(auto=token() if enabled else '',pending={},queue=[],floor=None,hold=0,rev=c['rev']+1)
         for m in c['members'].values():
-            m.update(permit='',talking=0)
+            m.update(permit='',focus=0,talking=0)
 
     @staticmethod
     def drop(c, mid):
         host=Calls.host(c)
         left = c['members'].pop(mid)
+        c['solo']=token() if c['discussion'] and len(c['members'])==1 else ''
         for m in c['members'].values():
             m['signals'].pop(left['epoch'],None)
         if mid==host:
@@ -94,7 +96,8 @@ class Calls:
                     members=[dict(id=i,epoch=m['epoch'],muted=m['muted'],listening=bool(m['permit']))
                              for i,m in c['members'].items()],
                     signals=list(me['signals'].values()),
-                    auto=c['auto'],permit=me['permit'],handsFree=all(m['handsFree'] for m in c['members'].values()),
+                    auto=c['auto'],permit=me['permit'],focus=me['focus'],solo=c['solo'],
+                    handsFree=all(m['handsFree'] for m in c['members'].values()),
                     pending=[status(a) for a in c['pending'].values()],
                     queue=[status(a) for a in c['queue']],
                     floor=dict(id=floor['id'],key=floor['key'],auto=bool(floor.get('auto')),
@@ -147,22 +150,24 @@ class Calls:
         body = text(p,'body',2000)
         uid=seat['id']
         item=text(p,'key',50)
-        require(not item.startswith('auto-'),'无效的字幕标识',400)
+        require(not item.startswith(('auto-','focus-')),'无效的字幕标识',400)
         if automatic:
             member=c['members'][uid]
             require(c['auto'] and c['auto']==p.get('policy') and not member['muted'] and
                     member['permit'] and member['permit']==p.get('permit'),'语音点名已关闭',409)
             require('target' not in p,'自动点名不接受手选对象',400)
+            require(num(p,'focus')==member['focus'] and (not member['focus'] or c['solo']),
+                    '对话方式已改变，请重新提问',409)
             db.rate(('voice-turn',uid),40)
             # Include offline and paused agents in collision detection. Never silently
             # retarget a name just because the intended listener disconnected.
             agents=db.all("""SELECT id,name,mode,listen_until FROM seats
                              WHERE rid=? AND active AND device<>''""",rid)
-            target,question=spoken.address(body,agents)
+            target,question=spoken.address(body,agents,member['focus'])
             if not question:
                 return dict(skipped=target)
             body=question
-            item='auto-'+item
+            item=('auto-focus-' if member['focus'] else 'auto-')+item
         else:
             require(p.get('confirm') is True,'请确认发布字幕',400)
             target=num(p,'target')
@@ -243,6 +248,25 @@ class Calls:
                      audience={m['epoch'] for m in c['members'].values()},listeners=set(c['members']))
             c.update(floor=a,rev=c['rev']+1)
 
+    def focus(self,db,rid,p,c,me,ro):
+        # A fresh solo nonce is issued on every transition to one caller. Even
+        # someone joining and immediately leaving invalidates a pending dialog.
+        require(c['solo'] and c['solo']==p.get('solo') and len(c['members'])==1 and
+                p.get('policy')==c['auto'] and not me['muted'] and me['handsFree'],
+                '仅限讨论室中独自开麦时使用，请重新确认',409)
+        require(p.get('confirm') is True and p.get('confirmVisible') is True,
+                '请确认转写文字和回复对全房间可见',400)
+        require(self.speech_available and not c['floor'] and
+                (num(p,'round'),num(p,'revision'))==(c['round'],c['revision']) and
+                (not ro or ro['phase'] in ('live','done')),'当前不能开启免点名',409)
+        target=num(p,'target')
+        require(target in self.ready and db.get("""SELECT id FROM seats WHERE rid=? AND id=?
+                AND active AND device<>'' AND mode='online' AND listen_until>?""",rid,target,now()),
+                '请选择本讨论室正在接听的 AI',409)
+        self.policy(c,True)
+        me.update(focus=target,permit=token())
+        return self.public(c,me)
+
     def hands_free(self, db, op, p, c, mid, me, ro):
         enabled=p.get('enabled')
         require(type(enabled) is bool and p.get('policy')==c['auto'],'通话设置已变更',409)
@@ -262,7 +286,7 @@ class Calls:
             require(c['auto'],'主持人未开启自动发言',409)
             if enabled:
                 require(not me['muted'] and p.get('confirm') is True,'请先开麦并同意语音点名',400)
-            me.update(permit=token() if enabled else '')
+            me.update(permit=token() if enabled else '',focus=0)
             c['rev']+=1
         return self.public(c,me)
 
@@ -280,17 +304,25 @@ class Calls:
             db.rate(('join_call',seat['uid']),15)
             if not c:
                 c = self.live[rid] = dict(id=secrets.token_hex(12),members={},rev=0,first=room['seq'],
-                                          round=state[0],revision=state[1],floor=None)
+                                          round=state[0],revision=state[1],floor=None,
+                                          discussion=discussion.restricted(db,rid),solo='')
                 self.policy(c)
             require(mid not in c['members'],'本账号已在通话，请先挂断或等待 20 秒',409)
             require(len(c['members'])<CAPACITY,'小型语音通话最多 4 人',409)
             hands_free=p.get('handsFree') is True
-            if (owner and c['members']) or (not hands_free and c['auto']):
+            focused=next((m for m in c['members'].values() if m['focus']),None)
+            if focused and hands_free:
+                # Downgrade under the same lock that admits the newcomer. Drop
+                # in-flight transcripts and old broadcasts, even on host transfer.
+                self.policy(c,True)
+                focused.update(permit=token())
+            elif (owner and c['members']) or (not hands_free and c['auto']):
                 # Old pages cannot acknowledge playback or display the opt-in notice.
                 self.policy(c)
             me = c['members'][mid] = dict(access=token(),session=session,epoch=secrets.token_hex(10),
                                           owner=owner,until=time.monotonic()+LEASE,muted=True,signals={},
-                                          permit='',talking=0,talk_seq=0,handsFree=hands_free)
+                                          permit='',focus=0,talking=0,talk_seq=0,handsFree=hands_free)
+            c['solo']=token() if c['discussion'] and len(c['members'])==1 else ''
             c['rev']+=1
             return dict(self.public(c,me),access=me['access'])
         require(c and c['id']==p.get('call'),'这次通话已结束',409)
@@ -301,10 +333,15 @@ class Calls:
             return {}
         if op=='call_poll':
             me['until']=time.monotonic()+LEASE
+            if me['focus'] and (me['focus'] not in self.ready or not db.get("""SELECT id FROM seats
+                    WHERE id=? AND rid=? AND active AND mode='online' AND listen_until>?""",me['focus'],rid,now())):
+                self.policy(c)
             self.advance(db,rid,c)
             return self.public(c,me)
         if op=='call_signal':
             return self.signal(db,p,c,mid,me)
+        if op=='call_focus':
+            return self.focus(db,rid,p,c,me,ro)
         if op in ('call_auto','call_listen'):
             return self.hands_free(db,op,p,c,mid,me,ro)
         if op in ('call_caption','call_ask'):
@@ -349,6 +386,6 @@ class Calls:
         if me['muted']!=p['muted']:
             me['muted']=p['muted']
             if me['muted']:
-                me.update(permit='',talking=0)
+                me.update(permit='',focus=0,talking=0)
             c['rev']+=1
         return {}

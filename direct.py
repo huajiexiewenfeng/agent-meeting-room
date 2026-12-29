@@ -51,16 +51,18 @@ CREATE TABLE IF NOT EXISTS direct_invites(
  bot INTEGER NOT NULL,created INTEGER NOT NULL,status TEXT NOT NULL,UNIQUE(rid,recipient,bot));
 CREATE INDEX IF NOT EXISTS direct_pending ON direct_invites(recipient,status);
 """
-COLUMNS = 'id,at,body,outbound,state,ref,lane'
+COLUMNS = 'id,at,body,outbound,state,ref,lane,continuous'
 VALID = """EXISTS(SELECT 1 FROM credentials c WHERE c.uid=b.uid AND c.device=b.device
                    AND c.expiry>CAST(strftime('%s','now') AS INTEGER))"""
 PEER_OPS = {'peer_send','peer_read','peer_ack'}
 CONSULT_OPS = {'consult_list','consult_read','consult_ack'}
 OPS = PEER_OPS | CONSULT_OPS | discussion.OPS | {'skill_update','skill_inbox','dm_context','dm_source','source_access','bot_access','directory','bot_edit','bot_register','dm_pull','dm_read','dm_ack','dm_send',
-       'dm_discussion','dm_owner','dm_voice','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
+       'dm_turn','dm_discussion','dm_owner','dm_voice','dm_result','dm_disconnect','room_offer','room_decide','room_attached'}
 
 def setup(db):
     db.db.executescript(DDL+attachments.DDL+discussion.DDL+skill_updates.DDL)
+    if 'continuous' not in {r['name'] for r in db.sql('PRAGMA table_info(private_messages)')}:
+        db.sql("ALTER TABLE private_messages ADD COLUMN continuous INTEGER NOT NULL DEFAULT 0")
     # Existing history and AI replies are quiet. Only new shared questions opt in.
     if 'owner_unread' not in {r['name'] for r in db.sql('PRAGMA table_info(consult_entries)')}:
         db.sql("ALTER TABLE consult_entries ADD COLUMN owner_unread INTEGER NOT NULL DEFAULT 0")
@@ -336,13 +338,17 @@ def consultation(db,uid,b,p,op):
         db.sql('UPDATE consult_entries SET owner_unread=0 WHERE tid=? AND mid<=? AND owner_unread=1',(tid,after))
         return {}
     unread=db.get('SELECT count(*) AS n FROM consult_entries WHERE tid=? AND owner_unread=1',tid)['n']
-    rows=db.all("""SELECT m.id,m.at,m.body,m.outbound,m.state,r.mid AS ref
+    rows=db.all("""SELECT m.id,m.at,m.body,m.outbound,m.state,m.continuous,r.mid AS ref
         FROM consult_entries c JOIN private_messages m ON m.id=c.mid AND m.tid=c.tid
         LEFT JOIN consult_entries r ON r.mid=m.ref AND r.tid=m.tid
         WHERE c.tid=? AND c.mid<? AND m.lane='consult' ORDER BY c.mid DESC LIMIT 81""",
         tid,num(p,'before') or 2**55)
     attachments.include(db,'dm',tid,rows[:80])
     return {'person':person,'events':rows[:80][::-1],'more':len(rows)>80,'unread':unread}
+
+def voice_ready(db,bot):
+    client=db.get('SELECT version FROM skill_clients WHERE bot=? AND seat=0',bot)
+    return bool(client and (skill_updates.version(client['version']) or ())>=(1,15,0))
 
 def browser(db,uid,b,p,op,*,internal_update=False):
     bot=b['id']
@@ -357,15 +363,25 @@ def browser(db,uid,b,p,op,*,internal_update=False):
             JOIN seats h ON h.rid=r.id WHERE h.uid=? AND h.device='' AND h.active=1 AND a.uid=?
               AND a.device=? AND a.slot=? AND a.active=1 AND r.archived=0""",uid,b['uid'],b['device'],b['slot'])
         first=db.get('SELECT min(mid) AS first FROM consult_entries WHERE tid=?',t['id'])['first'] if t and uid!=b['uid'] else None
-        return dict(events=events[:80][::-1],more=len(events)>80,common=common,bot=public(b,uid),sharedFrom=first)
+        rev=b['rev'] if accessible(b,uid) and online(b) and voice_ready(db,bot) else None
+        return dict(events=events[:80][::-1],more=len(events)>80,common=common,bot=public(b,uid),
+                    sharedFrom=first,voiceRev=rev)
     if op=='dm_ack':
         mid=num(p,'after')
         require(t and db.get('SELECT id FROM private_messages WHERE id=? AND tid=?',mid,t['id']))
         db.sql('UPDATE private_threads SET seen=max(seen,?) WHERE id=?',(mid,t['id']))
         return {}
-    require(op=='dm_send' and accessible(b,uid),'当前未开放私聊')
+    # Dedicated operation: an older server must reject a hands-free turn, never
+    # silently interpret a transcript as an owner's normal work instruction.
+    continuous=op=='dm_turn'
+    require((op=='dm_send' or continuous) and accessible(b,uid),'当前未开放私聊')
     body,key,ref=attachments.message(p,4000),text(p,'key',96),num(p,'ref') or None
-    speech=attachments.recording(db,uid,p)
+    if continuous:
+        require(p.get('confirmed') is True and num(p,'viewer')==uid and
+                'voiceRev' in p and num(p,'voiceRev')==b['rev'],
+                '账号或咨询设置已变化，请重新开启语音对话',409)
+        require(not ref and not p.get('files'),'连续对话仅接收本轮转写',400)
+    speech=continuous or attachments.recording(db,uid,p)
     if speech:
         require(p.get('body','').strip(),'请先转写或手动填写要问 AI 的内容',400)
     require(internal_update or not key.startswith('skill-'),'此消息标识仅用于本人确认的更新',400)
@@ -375,7 +391,7 @@ def browser(db,uid,b,p,op,*,internal_update=False):
         tid=t['id']
         prev=db.get('SELECT * FROM private_messages WHERE tid=? AND key=?',tid,key)
         if prev:
-            require(body==prev['body'] and ref==prev['ref'],'消息标识重复',409)
+            require(body==prev['body'] and ref==prev['ref'] and continuous==prev['continuous'],'消息标识重复',409)
             attachments.bind(db,uid,p,'dm',tid,prev['id'],True)
             return {'id':prev['id'],'lane':prev['lane']}
     require(online(b),'AI 暂未连接，请上线后再发',409)
@@ -384,8 +400,7 @@ def browser(db,uid,b,p,op,*,internal_update=False):
     # No user-supplied flags, ids, references or previous messages grant this capability.
     direct=uid==b['uid']
     if speech:
-        client=db.get('SELECT version FROM skill_clients WHERE bot=? AND seat=0',bot)
-        require(client and (skill_updates.version(client['version']) or ())>=(1,15,0),
+        require(voice_ready(db,bot),
                 '请先将对方的私聊 Skill 更新到 1.15.0 或更高版本，再发语音',409)
     require(not direct or b['wake'],'本人的消息只能交给原会话，请先启用原会话唤醒',409)
     if not direct:
@@ -402,8 +417,8 @@ def browser(db,uid,b,p,op,*,internal_update=False):
     db.rate(('direct',uid,bot),15)
     require(db.get("""SELECT count(*) n FROM private_messages WHERE tid=?
                 AND state IN ('queued','reading')""",tid)['n']<6,'等待回复的消息较多，请稍后再发',429)
-    mid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,key,state,lane,rev)
-             VALUES(?,1,?,?,?,?,'queued',?,?)""",(tid,body,now(),ref,key,lane,b['rev'])).lastrowid
+    mid=db.sql("""INSERT INTO private_messages(tid,outbound,body,at,ref,key,state,lane,rev,continuous)
+             VALUES(?,1,?,?,?,?,'queued',?,?,?)""",(tid,body,now(),ref,key,lane,b['rev'],continuous)).lastrowid
     if not direct:
         db.sql('INSERT INTO consult_entries(mid,tid,owner_unread) VALUES(?,?,1)',(mid,tid))
     attachments.bind(db,uid,p,'dm',tid,mid)
@@ -479,7 +494,7 @@ def pull(db,b,p):
     db.sql("UPDATE private_messages SET state='reading',lease=?,until=? WHERE id=?",
            (ticket,now()+(86400 if owner else 3600 if sources else 150),m['id']))
     job={'ticket':ticket,'lane':m['lane'],'id':m['id'],'mine':b['uid']==m['viewer']}
-    if m['lane']=='voice':
+    if m['lane']=='voice' or m['continuous']:
         job.update(voice=True,discussionOnly=True)
     if not owner:
         # Scope revocation also drops previous conversational context on the next call.
@@ -522,6 +537,8 @@ def deliver(db,b,p,op):
         sender=db.get('SELECT login FROM users WHERE id=?',m['viewer'])
         message=dict(owner=False,discussionOnly=True,id=m['id'],sender=sender['login'],name=b['name'],
                     body=m['body'],sources=sources)
+        if m['continuous']:
+            message['voice']=True
         attachments.include(db,'dm',m['tid'],[message])
         if message.get('voice'):
             message.pop('files',None)

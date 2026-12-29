@@ -299,8 +299,13 @@ function guide(){
  <p>给同事发语音可以只发原音。问 AI 时先点「转文字」并校对，或手填问题。在群里用 @ 列表选中 AI，私聊直接发送。AI 只读取文字，语音和字幕仅用于讨论。要让自己的 AI 执行操作，请另发本人文字消息。</p>
  <p>点 AI 答复下的「朗读」只在本机播放。同事咨询的原音和文字会保存在对 AI 所属人可见的记录中。浏览器或服务器未配置语音引擎时，可以继续打字。</p>
 
+ <h3>和 AI 连续语音私聊</h3>
+ <p>打开在线 AI 的私聊，点顶栏电话图标「语音对话」，确认并开麦。看到「正在听」就可以提问，无需点名。停顿约 1 秒会自动发出转写文字，不保存原音。等待和播报时不收音。播完或点「打断」后可继续说。</p>
+ <p>本人语音进入原会话，仅用于讨论。同事咨询沿用原授权，确认后新问答对 AI 所属人可见。点「结束」、切走页面或断网后停止收音，已发文字保留。需要校对请用输入框的麦克风逐条发送。</p>
+
  <h3>开一场语音通话</h3>
- <p>点房间顶栏的电话图标，确认后静音加入，最多 4 人。仅在可信网络使用。通话不保存原音。开麦后点「转写我的发言」，说完核对草稿，选择一位 AI 或只发字幕。确认发布后整个房间可见。</p>
+ <p>点房间顶栏的电话图标，确认后静音加入。最多 4 位真人同时通话，AI 不占名额。仅在可信网络使用。通话不保存原音。开麦后点「转写我的发言」，说完核对草稿，选择一位 AI 或只发字幕。确认发布后整个房间可见。</p>
+ <p><b>讨论室免点名</b>　从双人私聊转成的讨论室里，只有你在通话时，开麦后点「免点名对话」。选一位正在接听的 AI，确认转写和回复对全房间可见后即可直接问。另一人静音加入也会退回点名，对方离开后不会自动恢复。静音、挂断或停止免点名可停止自动提问。</p>
  <p>房主在通话时担任语音主持人，否则由最先加入且仍在场的人主持。主持人可手动播报 AI 的引用答复，也可以选择「AI 自动发言」。需要服务器同时启用转写和朗读，参会网页都支持自动发言。</p>
  <p><b>用声音点名</b>　开麦后点「语音点名」并同意，或由主持人选择「开启并允许我的语音点名」。先说一位 AI 的名字或编号，再说问题，如「数据助手，少的九条订单是哪一天的？」点「可点名」查看可用编号。AI 需要在房间内值守。</p>
  <p>开启个人点名后，自己的发言会逐段送到本服务器转写。开头点名成功的问题会自动发到整个房间，仅用于讨论。识别可能出错。说敏感内容前先「停止点名」。AI 引用问题作答后，全场自动听见简短答复。真人可插话或点「打断播报」。请戴耳机。</p>
@@ -498,7 +503,7 @@ function message(m){
  }
  if(m.kind==='stage')return `<div class="event stageEvent" id="m${m.seq}">${esc(m.name)} 提交阶段总结 · 截至 #${m.ref} ${btn('查看总结','stage:'+m.seq,'FileText','small soft')}</div>`
  if(m.kind!=='message')return `<div class="event" id="m${m.seq}">${when(m.at)}　${esc(m.body)} ${m.kind==='result'?btn('查看结论','report:'+m.n,'FileText','small soft'):''}</div>`
- return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.caption?'<small class="captionTag">'+(m.voiceAddress?'语音点名':'通话字幕')+' · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
+ return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.caption?'<small class="captionTag">'+(m.voiceFocus?'免点名对话':m.voiceAddress?'语音点名':'通话字幕')+' · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
 function thread(){
  let t=$('.thread'), old=t.scrollTop
  fillTimeline(t,(lines[0]?.seq>1?btn('加载更早记录','earlier','ChevronUp','small flat full'):'')+lines.map(message).join(''))
@@ -899,7 +904,7 @@ const direct=(()=>{
  const emptyData=()=>({people:[],bots:[],recent:[],invitations:[],reviews:[]})
  let db=emptyData(),tab='messages',view='group',target=0,lastRoom='',history=[],common=[],hasEarlier=false
  let folded=new Set(),only=false,search='',reply=0,drafts={},sending=false,watch,seq=0,lastRender='',listSeq=0,editPending=false
- let sharedFrom=0
+ let sharedFrom=0,voiceRev=null
  const inviteNotice='你有新的房间邀请，请在「房间邀请」中确认'
  const inviteKeys=x=>x.invitations.map(i=>i.id).concat(x.reviews.map(r=>'talk'+r.id+'-'+r.rev))
  const human=uid=>db.people.find(p=>p.uid===uid)
@@ -1061,6 +1066,7 @@ const direct=(()=>{
    if(view==='empty'&&tab==='mine'&&db.bots.some(mine))return go(tab)
  }
  function resetView(){
+   directVoice.stop();voiceRev=null
    ++seq;readRequest?.abort();clearTimeout(watch);proposal=undefined;sharedFrom=0;history=[];target=0;reply=0;search='';common=[];lastRender='';hasEarlier=false;sending=false
    if($('#room'))$('#room').className=''
    if($('#right'))$('#right').className=''
@@ -1147,6 +1153,7 @@ function disabled(b){
      const changed=!b.person&&(JSON.stringify(x.bot)!==JSON.stringify(b)||JSON.stringify(x.common)!==JSON.stringify(common))
      if(!b.person){Object.assign(b,x.bot);common=x.common}
      sharedFrom=x.sharedFrom||0
+      voiceRev=x.voiceRev??null
      let signature=JSON.stringify([sharedFrom,x.events])
      if(signature!==lastRender||force||changed){
        lastRender=signature
@@ -1158,8 +1165,9 @@ function disabled(b){
        else log(follow||force)
        const last=history.at(-1),recent=db.recent.find(m=>m.target===target)
        if(last&&last.id!==previous&&(!recent||last.id>recent.id))load().catch(reportError)
-     }else reader.check()
-   }catch(e){if(snapshot===seq&&user)reportError(e)}
+    }else reader.check()
+    if(!b.person)directVoice.observe(history)
+   }catch(e){if(snapshot===seq&&user&&e.name!=='AbortError'){directVoice.stop();reportError(e)}}
    finally{if(snapshot===seq&&readRequest===controller){
      clearTimeout(watch);watch=setTimeout(()=>pollPrivate(snapshot,false,!document.hidden),document.hidden?12000:delay)
    }}
@@ -1318,7 +1326,8 @@ function disabled(b){
    roomEl.innerHTML=`<header class="top apart dmHeader"><div class="row grow">${menu()}<div class="grow">
    <div class="row"><h1 class="one">${esc(b.name)}</h1>${b.person?'':badge(b)}</div>
    <div class="fine">${I('LockKeyhole',13)} 私聊<i></i>${b.person?'@'+esc(p.login):esc(p.nick)+' 的 AI'}</div></div></div>
-    <div class="row actions">${b.person?`<span id="talkAction">${talkAction(proposal)}</span>`:''}${!b.person&&!mine(b)?btn('联系所属人','dPerson:'+p.uid,'MessageCircle','small contactOwner'):''}${sq('搜索聊天记录','dSearch','Search')}${b.person?'':mine(b)?btn('管理','dManage:'+b.id,'Settings2','small'):sq('私聊说明','dHelp','ShieldCheck')}${aside(b.person)}</div></header>
+    <div class="row actions">${b.person?`<span id="talkAction">${talkAction(proposal)}</span>`:disabled(b)?'':directVoice.header()}${!b.person&&!mine(b)?btn('联系所属人','dPerson:'+p.uid,'MessageCircle','small contactOwner'):''}${sq('搜索聊天记录','dSearch','Search')}${b.person?'':mine(b)?btn('管理','dManage:'+b.id,'Settings2','small'):sq('私聊说明','dHelp','ShieldCheck')}${aside(b.person)}</div></header>
+    ${b.person?'':'<div id="talkBar"></div>'}
    <div class="dmSearch row" ${search?'':'hidden'}>${I('Search',16)}<input type="search" aria-label="搜索本次私聊" value="${esc(search)}" placeholder="搜索已加载的消息或附件名"><small id="numFound"></small>${sq('关闭搜索','dSearch','X')}</div>
     ${!b.person&&!mine(b)&&available(b)?`<div class="consultNotice">${I('Info',15)}<span>${esc(visibilityText(p))}</span></div>`:''}
     <div class="chatBody"><div class="dmHistory" role="log" aria-label="私聊记录"></div><button class="btn tailJump" data-act="dTail" hidden>${I('ArrowDown',14)}最新消息</button></div><div id="composer"></div>`
@@ -1338,6 +1347,7 @@ function disabled(b){
    ${common.length?`<section class="facet common"><h3>共同房间<span class="count">${common.length}</span></h3>${common.map(r=>`<button data-act="select:${r.id}">${I('MessagesSquare',15)}<span class="grow one">${esc(r.title)}</span>${I('ChevronRight',14)}</button>`).join('')}</section>`:''}
    <button class="privacyNote" data-act="dHelp">${I('ShieldCheck',17)}<span>${mine(b)?'本人私聊进入原会话':'仅可咨询，不可执行操作'}</span>${I('ChevronRight',14)}</button></div>`
    compose();log(follow,oldY)
+   if(!b.person){directVoice.observe(history);directVoice.draw()}
    if(active)$('#dmText')?.focus()
  }
  function log(end=false,position){
@@ -1360,7 +1370,7 @@ function disabled(b){
        done:'<span role="img" aria-label="已回复" title="已回复">'+I('CheckCheck',14)+'</span>',
        expired:'未确认，请核对',failed:'答复失败',cancelled:'设置变更，已取消'}[m.state]
      html+=`<article class="dmLine ${me?'out':'in'}" id="pm${m.id}">${me?face(user,35,false):`<button class="avatarButton" data-act="panel" aria-label="${b.person?'成员资料':'AI 资料'}">${face(b,35,false)}</button>`}
-     <div class="dmMsg"><div class="fromline">${me?'':`<b>${esc(b.name)}</b>`}<time>${escTime(m.at)}</time>${me?(b.person?'<span title="已发送">'+I('Check',14)+'</span>':state||I('CheckCheck',14)):''}</div>
+     <div class="dmMsg"><div class="fromline">${me?'':`<b>${esc(b.name)}</b>`}${m.continuous?'<span class="talkTag">语音对话 · 仅讨论</span>':''}<time>${escTime(m.at)}</time>${me?(b.person?'<span title="已发送">'+I('Check',14)+'</span>':state||I('CheckCheck',14)):''}</div>
      <div class="bubble">${old&&(b.person||me||m.lane==='owner'||m.lane==='voice')?`<button class="quotedDM one" data-act="dJump:${old.id}">${esc(old.body)}</button>`:''}<span class="said">${m.voice&&m.body==='[语音]'?'':esc(m.body).replace(/`([^`\n]+)`/g,'<code>$1</code>')}</span>${fileCards(m)}${!me&&!b.person&&m.state==='done'?voiceUI.listen('dm',b.id,m.id):''}</div>
      <div class="dmTools">${!disabled(b)?sq('引用此消息','dRef:'+m.id,'Reply'):''}${!b.person&&!mine(b)?sq('转发给所属人','dForward:'+m.id,'Share2'):''}${sq('复制私聊消息','dCopy:'+m.id,'Copy')}</div></div></article>`
    }
@@ -1540,7 +1550,7 @@ const asOf=t=>new Date(t*1000).toLocaleString('zh-CN',{month:'numeric',day:'nume
        const speaker=m.outbound?p:b,ref=m.outbound&&m.ref&&rows.find(x=>x.id===m.ref)
        html+=`<article class="dmLine ${m.outbound?'out':'in'}" id="cq${m.id}">${face(speaker,35,false)}
          <div class="dmMsg"><div class="fromline"><b class="one">${esc(m.outbound?p.nick:b.name)}</b>
-         <time>${escTime(m.at)}</time>${m.outbound?state(m):''}</div>
+         ${m.continuous?'<span class="talkTag">语音对话 · 仅讨论</span>':''}<time>${escTime(m.at)}</time>${m.outbound?state(m):''}</div>
          <div class="bubble">${ref?`<div class="quotedDM one">${esc(ref.body)}</div>`:''}<span class="said">${esc(m.body)}</span>${fileCards(m)}</div></div></article>`
      }
      pane.innerHTML=html
@@ -1711,6 +1721,14 @@ async function act(a,v,i){
     case 'dSourceSetup':return sourceSetup()
     case 'dCode':if(el){let start=el.selectionStart;el.setRangeText('`'+el.value.slice(start,el.selectionEnd)+'`');el.setSelectionRange(start+1,start+1);el.oninput();el.focus()}break
     case 'dAsk':if(el){el.value=i?(mine(b)?'当前工作进度如何？':'我可以咨询哪些项目？'):'你主要负责什么？';el.oninput();el.focus()}break
+    case 'dVoice':{
+      if(!b||b.person||disabled(b))return
+      const snapshot=seq,rev=voiceRev,viewer=user.uid,original=!!b.sources?.length
+      return directVoice.preview({bot:b.id,name:b.name,viewer,rev,guest:!mine(b),owner:human(b.uid).nick,original,
+        valid:()=>snapshot===seq&&view==='chat'&&viewer===user?.uid&&target===b.id&&rev===voiceRev&&
+          !!contact(target)&&!disabled(contact(target))&&original===!!contact(target).sources?.length,
+        refresh:()=>pollPrivate(snapshot,true)})
+    }
     case 'dSend':return send()
     case 'dTail':reader.bottom();break
     case 'dOlder':{

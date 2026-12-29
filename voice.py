@@ -32,6 +32,15 @@ def answer(db, uid, req):
             JOIN seats a ON a.rid=e.rid AND a.id=e.author AND a.device<>''
             JOIN seats s ON s.rid=e.rid AND s.uid=? AND s.device='' AND s.active
             WHERE e.rid=? AND e.seq=? AND e.kind='message'""", uid, text(req, 'room', 32), mid)
+    elif req.get('scope') == 'dm' and 'question' in req:
+        # Autoplay is narrower than manual listening. Match this exact turn in
+        # the viewer's own conversation, including the listener's original lane.
+        row = db.get("""SELECT a.body FROM private_messages a
+            JOIN private_threads t ON a.tid=t.id
+            JOIN private_messages q ON q.id=a.ref AND q.tid=a.tid AND q.lane=a.lane
+            WHERE a.id=? AND t.viewer=? AND t.bot=? AND a.outbound=0 AND a.state='done'
+            AND q.id=? AND q.continuous=1 AND q.outbound=1 AND q.state='done'""",
+            mid, uid, num(req, 'bot'), num(req, 'question'))
     elif req.get('scope') == 'dm':
         row = db.get("""SELECT m.body FROM private_messages m
             JOIN private_threads t ON m.tid=t.id WHERE m.id=? AND t.viewer=? AND t.bot=?

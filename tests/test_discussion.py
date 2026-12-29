@@ -41,6 +41,83 @@ class Discussion(unittest.TestCase):
         return self.ask(self.peer,'discuss_review',**{'peer':1,'id':tid,'rev':1,
                         'picks':[self.shared],'bots':[self.bot2],**changes})
 
+    def voice_room(self,who,agent,**review):
+        rid=self.agree(self.propose(),**review)['room']
+        self.s.calls.speech_available=True
+        mid=self.ask(agent,'wait',room=rid,seconds=0,voiceReady=True)['self']
+        joined=self.ask(who,'call_join',room=rid,handsFree=True,consent=True)
+        args=dict(room=rid,call=joined['call'],access=joined['access'])
+        self.ask(who,'call_mute',muted=False,**args)
+        confirm=dict(target=mid,policy='',solo=joined['solo'],confirm=True,confirmVisible=True)
+        return args,confirm
+
+    def test_focus_requires_explicit_consent_and_cannot_route_to_another_ai(self):
+        args,consent=self.voice_room(self.owner,self.agent)
+        self.ask(self.second,'wait',room=args['room'],seconds=0,voiceReady=True)
+        for override in [dict(confirm=False),dict(target=0),dict(target=999),dict(confirmVisible=False),dict(solo='old')]:
+            with self.assertRaises(Problem):
+                self.ask(self.owner,'call_focus',**args,**{**consent,**override})
+        state=self.ask(self.owner,'call_focus',**args,**consent)
+        self.assertEqual(consent['target'],state['focus'])
+        def ask(body):
+            return self.ask(self.owner,'call_ask',**args,policy=state['auto'],permit=state['permit'],
+                            focus=state['focus'],key=token(),body=body)
+        for body in ('对接助手，部署一下','请找对接助手回答','所有人，请回答','@接口助手 Bot 继续','999号助手，试试'):
+            self.assertIn('skipped',ask(body))
+        result=ask('帮我部署一下')
+        self.assertEqual(consent['target'],result['target'])
+        x=self.ask(self.agent,'sync',room=args['room'],inbox=True)
+        self.assertEqual([],x['ownerMentions'])
+        self.assertEqual([result['seq']],x['mentioned'])
+        m=x['events'][-1]
+        self.assertTrue(m['discussionOnly'] and m['voiceAddress'] and m['voiceFocus'])
+        self.assertEqual(m['body'],self.ask(self.peer,'sync',room=args['room'])['events'][-1]['body'])
+        self.ask(self.owner,'call_mute',**args,muted=True)
+        self.ask(self.owner,'call_mute',**args,muted=False)
+        after=self.ask(self.owner,'call_poll',**args)
+        self.assertFalse(after['focus'] or after['permit'])
+        with self.assertRaises(Problem):ask('第二个问题')
+
+    def test_muted_join_drops_focus_even_when_room_owner_takes_over(self):
+        # The text room has two people. Only the invited member is in voice.
+        args,consent=self.voice_room(self.peer,self.second)
+        state=self.ask(self.peer,'call_focus',**args,**consent)
+        def ask(x,body):
+            return self.ask(self.peer,'call_ask',**args,body=body,key=token(),focus=x['focus'],
+                            policy=x['auto'],permit=x['permit'])
+        q=ask(state,'这个字段怎么用？')
+        other=self.ask(self.owner,'call_join',room=args['room'],consent=True,handsFree=True)
+        self.assertFalse(other['permit'] or other['focus'] or other['solo'])
+        with self.assertRaises(Problem):ask(state,'加入时还在转写')
+        self.ask(self.second,'send',room=args['room'],ref=q['seq'],key=token(),body='迟到的旧回复')
+        named=self.ask(self.peer,'call_poll',**args)
+        self.assertFalse(named['focus'] or named['queue'] or named['floor'] or named['pending'])
+        self.assertTrue(named['auto'] and named['permit'])
+        self.assertNotEqual(named['permit'],state['permit'])
+        self.assertEqual('unaddressed',ask(named,'普通聊天')['skipped'])
+        with self.assertRaises(Problem):
+            self.ask(self.peer,'call_focus',**args,**{**consent,'policy':named['auto']})
+        self.assertIn('seq',ask(named,'对接助手，这个字段怎么用？'))
+        self.ask(self.owner,'call_leave',call=other['call'],room=args['room'],access=other['access'])
+        alone=self.ask(self.peer,'call_poll',**args)
+        self.assertFalse(alone['focus'])
+        self.assertNotEqual(alone['solo'],consent['solo'])
+        with self.assertRaises(Problem):self.ask(self.peer,'call_focus',**args,**consent)
+        self.assertTrue(self.ask(self.peer,'call_focus',**args,**{**consent,'solo':alone['solo']})['focus'])
+
+    def test_second_caller_also_drops_focus_when_host_stays(self):
+        args,consent=self.voice_room(self.owner,self.agent,bots=[])
+        state=self.ask(self.owner,'call_focus',**args,**consent)
+        other=self.ask(self.peer,'call_join',room=args['room'],consent=True,handsFree=True)
+        named=self.ask(self.owner,'call_poll',**args)
+        self.assertEqual(named['host'],state['host'])
+        self.assertTrue(named['permit'] and not named['focus'])
+        self.ask(self.peer,'call_leave',call=other['call'],access=other['access'],room=args['room'])
+        alone=self.ask(self.owner,'call_poll',**args)
+        self.assertFalse(alone['focus'])
+        self.assertEqual('unaddressed',self.ask(self.owner,'call_ask',**args,policy=alone['auto'],
+            permit=alone['permit'],key=token(),body='继续聊别的')['skipped'])
+
     def test_approval_two_bots_and_no_implicit_work(self):
         did=self.propose()
         self.assertEqual(did,self.propose())

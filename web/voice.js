@@ -138,6 +138,7 @@ const voiceUI=(()=>{
     return p
   }
   async function playFile(id,offset){
+    if(window.directVoice?.active())return toast('请先结束连续语音对话')
     if(window.voiceCall?.playing())return toast('请先打断正在进行的会议播报')
     if(editor?.recording)throw Error('录音中，请先停止录音')
     if(playing?.id===id){
@@ -172,6 +173,7 @@ const voiceUI=(()=>{
     return {file:await r.blob(),count:Number(r.headers.get('X-Speech-Parts'))}
   }
   async function speak(btn){
+    if(window.directVoice?.active())return toast('请先结束连续语音对话')
     if(window.voiceCall?.playing())return toast('请先打断正在进行的会议播报')
     if(editor?.recording)throw Error('录音中，请先停止录音')
     const key=btn.dataset.speak
@@ -413,6 +415,7 @@ const voiceUI=(()=>{
     state.blocksFiles=()=>!!(job||busy||state.item())
     state.hide=()=>{if(!state.blocksFiles()){open=false;show()}}
     toggle.onclick=()=>{
+      if(window.directVoice?.active())return toast('请先结束连续语音对话，再单独录音')
       if(input.readOnly)return
       if(rows().length&&!state.item())return toast('请先发送或移除其他附件')
       if(open&&(state.item()||job||busy))return

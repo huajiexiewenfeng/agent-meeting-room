@@ -168,6 +168,88 @@ class Voice(unittest.TestCase):
         self.assertNotIn('job',self.pull())
         with self.assertRaises(Problem):self.ask(self.ai,'dm_voice',ticket=ticket)
 
+    def turn(self,account,**extra):
+        rev=self.ask(account,'dm_read',bot=self.bot)['voiceRev']
+        return self.ask(account,'dm_turn',**dict(dict(bot=self.bot,viewer=1 if account==self.me else 2,
+            body='能帮我部署吗',key='v1',confirmed=True,voiceRev=rev),**extra))
+
+    def test_continuous_voice_is_discussion_only_even_for_the_owner(self):
+        for fields in [dict(confirmed=False),dict(viewer=2),dict(voiceRev=9999),dict(ref=1),
+                       dict(files=[self.file()]),dict(body='  ')]:
+            with self.assertRaises(Problem):self.turn(self.me,**fields)
+        self.pull(skillVersion='1.14.1')
+        with self.assertRaises(Problem):self.turn(self.me)
+        self.pull()
+        sent=self.turn(self.me,lane='owner',voice=False)
+        self.assertEqual('voice',sent['lane'])
+        self.assertEqual(sent,self.turn(self.me))
+        with self.assertRaises(Problem):
+            self.ask(self.me,'dm_send',bot=self.bot,key='v1',body='能帮我部署吗')
+        job=self.pull()['job']
+        self.assertTrue(job['voice'] and job['discussionOnly'])
+        with self.assertRaises(Problem):self.ask(self.ai,'dm_owner',ticket=job['ticket'])
+        claim=self.ask(self.ai,'dm_voice',ticket=job['ticket'])
+        self.assertTrue(claim['discussionOnly'])
+        self.assertFalse(claim['owner'])
+        result=self.ask(self.ai,'dm_result',lane='voice',ticket=job['ticket'],body='只能讨论。')
+        events=self.ask(self.me,'dm_read',bot=self.bot)['events']
+        self.assertTrue(events[0]['continuous'])
+        self.assertFalse(events[0].get('files'))
+        self.assertEqual(sent['id'],events[1]['ref'])
+        self.start()
+        req=dict(scope='dm',bot=self.bot,id=result['id'],question=sent['id'])
+        self.assertEqual(200,self.http('speech',req,self.me)[0])
+        self.assertEqual(404,self.http('speech',{**req,'question':result['id']},self.me)[0])
+        self.assertEqual(404,self.http('speech',req,self.peer)[0])
+        # A text message sent after hanging up still follows the normal owner route.
+        self.ask(self.me,'dm_send',bot=self.bot,key='later',body='文字')
+        normal=self.pull()['job']
+        self.assertEqual('owner',normal['lane'])
+        reply=self.ask(self.ai,'dm_result',ticket=normal['ticket'],lane='owner',body='文字答复')
+        req.update(id=reply['id'],question=normal['id'])
+        self.assertEqual(404,self.http('speech',req,self.me)[0])
+        self.assertEqual(200,self.http('speech',dict(scope='dm',bot=self.bot,id=reply['id']),self.me)[0])
+
+    def test_continuous_consult_requires_visibility_and_voice_capability(self):
+        with self.assertRaises(Problem):self.turn(self.peer)
+        with self.assertRaises(Problem):self.turn(self.peer,shareConsult=True,originalDiscussion=True)
+        sent=self.turn(self.peer,shareConsult=True)
+        self.assertEqual('consult',sent['lane'])
+        job=self.pull()['job']
+        self.assertTrue(job['voice'] and job['discussionOnly'])
+        self.assertFalse(job['mine'] or job.get('files') or job['sources'])
+        for op in ('dm_owner','dm_voice','dm_discussion'):
+            with self.assertRaises(Problem):self.ask(self.ai,op,ticket=job['ticket'])
+        self.ask(self.ai,'dm_result',ticket=job['ticket'],lane='consult',body='只能讨论')
+        self.assertEqual(sent['id'],self.ask(self.peer,'dm_read',bot=self.bot)['sharedFrom'])
+        self.turn(self.peer,shareConsult=True,key='another')
+        self.assertNotIn('job',self.pull(voiceReady=False))
+        self.assertEqual('failed',self.ask(self.peer,'dm_read',bot=self.bot)['events'][-1]['state'])
+
+    def test_guest_original_conversation_cannot_survive_permission_change(self):
+        def access(to):
+            b=self.ask(self.me,'dm_read',bot=self.bot)['bot']
+            self.ask(self.me,'source_access',bot=self.bot,project='原会话讨论',rev=b['rev'],to=to)
+        before=self.ask(self.peer,'dm_read',bot=self.bot)['voiceRev']
+        access(['local2'])
+        with self.assertRaises(Problem):self.turn(self.peer,voiceRev=before,shareConsult=True,originalDiscussion=True)
+        with self.assertRaises(Problem):self.turn(self.peer,shareConsult=True)
+        latest=self.ask(self.peer,'dm_read',bot=self.bot)['voiceRev']
+        self.turn(self.peer,shareConsult=True,originalDiscussion=True)
+        job=self.pull(discussionReady=True)['job']
+        discussion=self.ask(self.ai,'dm_discussion',ticket=job['ticket'])
+        self.assertTrue(discussion['voice'] and discussion['discussionOnly'] and not discussion['owner'])
+        thread=self.ask(self.me,'consult_list',bot=self.bot)['items'][0]['thread']
+        shared=self.ask(self.me,'consult_read',bot=self.bot,thread=thread)['events']
+        self.assertTrue(shared[0]['continuous'])
+        self.assertFalse(shared[0].get('files'))
+        access([])
+        with self.assertRaises(Problem):self.ask(self.ai,'dm_discussion',ticket=job['ticket'])
+        with self.assertRaises(Problem):
+            self.ask(self.ai,'dm_result',ticket=job['ticket'],lane='consult',body='授权撤销后的迟到答复')
+        with self.assertRaises(Problem):
+            self.turn(self.peer,key='late',voiceRev=latest,shareConsult=True,originalDiscussion=True)
+
     def test_guest_voice_uses_existing_consent_and_never_forwards_raw_audio(self):
         p=dict(bot=self.bot,key='q',body='什么是音轨',files=[self.file(2)],shareConsult=True)
         with self.assertRaises(Problem):self.ask(self.peer,'dm_send',**p)

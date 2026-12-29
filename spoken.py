@@ -42,7 +42,7 @@ def _number(raw):
     return 100*digits.index(h or '零')+10*(0 if t is None else digits.index(t or '一'))+digits.index(u or '零')
 
 
-def address(raw,agents):
+def address(raw,agents,focus=0):
     """Return a room seat id and the question, or a local-only reason to skip."""
     spoken,ends=_compact(raw)
     if '@' in unicodedata.normalize('NFKC',raw) or '所有人' in spoken or '全体成员' in spoken:
@@ -65,7 +65,11 @@ def address(raw,agents):
             return 'ambiguous',None
         matches.append((hit.start(),hit.end(),number))
     initial=[m for m in matches if m[0] in (0,offset)]
+    if focus and any(target!=focus for _,_,target in matches):
+        return 'ambiguous',None
     if not initial:
+        if focus and len(spoken)>=2 and any(a['id']==focus for a in agents):
+            return focus,raw
         return 'unaddressed',None
     _,end,target=max(initial,key=lambda m:m[1])
     # A second name, a duplicate/overlapping name or an unknown seat needs manual review.

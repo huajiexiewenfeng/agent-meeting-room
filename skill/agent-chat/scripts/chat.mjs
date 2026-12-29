@@ -56,7 +56,7 @@ const identity=()=>({name:v.name,role:v.role,tool:v.tool||env.AGENT_CHAT_TOOL||(
 
 // One worker per local session and room. Only its scan pointer advances on
 // ordinary traffic. The session's actual read cursor changes on handled.
-const VERSION='1.16.0'
+const VERSION='1.17.0'
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const bindingKey=(s,r)=>hash(JSON.stringify([s,r]))
 const bindingFile=id=>'listener-'+id+'.json'

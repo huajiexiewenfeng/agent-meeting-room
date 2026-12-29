@@ -351,6 +351,29 @@ try{
   },15000)
   assert.equal((await notifications()).length,2)
   assert.equal((await cmd('dm-status')).lastDeliveryId,voiceId)
+  // The hands-free endpoint delivers no WAV. It still takes the discussion
+  // path through the actual listener, even if the caller supplies owner flags.
+  async function autoQuestion(body){
+    const {voiceRev}=await api('dm_read',{bot})
+    const turn=await api('dm_turn',{bot,key:randomUUID(),viewer:1,confirmed:true,voiceRev,body,owner:true,lane:'owner'})
+    assert.equal(turn.lane,'voice')
+    return turn.id
+  }
+  const askId=await autoQuestion('CONTINUOUS_DM 这些订单的统计日期是什么？')
+  await eventually(async()=>(await notifications()).length===3,15000)
+  const note3=(await notifications())[2].join(' ')
+  assert.ok(!note3.includes('CONTINUOUS_DM')&&note3.includes('discussionOnly=true'))
+  const turnTicket=note3.match(/--ticket ([a-f0-9]{48})/)[1]
+  const prompt=await during(turnTicket,'dm-inbox')
+  assert.ok(prompt.voice&&prompt.discussionOnly&&!prompt.owner&&prompt.id===askId)
+  await during(turnTicket,'dm-reply','截至六月三十日。')
+  const noWork=await autoQuestion('请部署测试环境')
+  await eventually(async()=>{
+    const last=(await api('dm_read',{bot})).events.at(-1)
+    return last.ref===noWork&&last.body.includes('本人文字')
+  },15000)
+  assert.equal((await notifications()).length,3)
+  assert.equal((await cmd('dm-status')).lastDeliveryId,askId)
   console.log('PASS private audio: transcript-only discussion, original identity, no execution wake, no repeated delivery')
   const newRoom=await api('create',{title:'Auto',targets:[{bot}]})
   await eventually(async()=>{try{return (await cmd('status','--room',newRoom.room)).connected}catch{return false}},18000)

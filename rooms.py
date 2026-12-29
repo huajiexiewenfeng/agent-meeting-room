@@ -221,7 +221,7 @@ class Store:
             self.rate(('pair',ip),120)
         if op in ('room_offer','room_decide'):
             self.rate(('invitations',ip),100)
-        if op in ('send','dm_send'):
+        if op in ('send','dm_send','dm_turn'):
             self.rate(('msg',ip),400)
         if op in ('create','join'):
             self.rate(('rooms',ip),100)
@@ -753,6 +753,8 @@ class Store:
             if m['kind']=='caption':
                 if caption_key and caption_key.split('-',2)[-1].startswith('auto-'):
                     m['voiceAddress']=True
+                    if caption_key.split('-',2)[-1].startswith('auto-focus-'):
+                        m['voiceFocus']=True
                 m.update(kind='message',caption=True,discussionOnly=True)
             elif m['kind']=='broadcast':
                 # Keep the message format understood by existing listeners.

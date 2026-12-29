@@ -85,6 +85,16 @@ class HandsFree(unittest.TestCase):
         self.wait(bot)
         return bot
 
+    def test_regular_room_cannot_select_a_default_agent(self):
+        self.open()
+        state=self.poll()
+        self.assertFalse(state['solo'])
+        with self.assertRaises(Problem):
+            self.ask(self.me,'call_focus',**self.a,policy=self.policy,target=self.agent,solo=state['solo'],
+                     confirm=True,confirmVisible=True)
+        with self.assertRaises(Problem):self.question('普通聊天',focus=self.agent)
+        self.assertEqual('unaddressed',self.question('普通聊天')['skipped'])
+
     def test_separate_host_participant_and_microphone_consent(self):
         a,b=self.join_call(self.me),self.join_call(self.peer)
         for who,call,opt in [(self.peer,b,True),(self.me,a,False)]:
