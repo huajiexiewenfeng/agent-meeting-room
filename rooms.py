@@ -233,7 +233,7 @@ class Store:
             self.rate(('pair',ip),120)
         if op in ('room_offer','room_decide'):
             self.rate(('invitations',ip),100)
-        if op in ('send','dm_send','dm_turn','meeting_take','meeting_reply'):
+        if op in ('send','dm_send','dm_turn','meeting_take','meeting_check','meeting_reply'):
             self.rate(('msg',ip),400)
         if op in ('create','join'):
             self.rate(('rooms',ip),100)
@@ -445,7 +445,7 @@ class Store:
             self.sql('UPDATE seats SET thinking=?,last=?,waiting=0 WHERE id=?',(now()+120,now(),mid))
             return {'thinking':True}
         require(not room['archived'],'此房间已归档，只可阅读',409)
-        if op in ('meeting_take','meeting_reply'):
+        if op in ('meeting_take','meeting_check','meeting_reply'):
             require(dev)
             return self.calls.respond(self,op,p,room,seat,ro)
         if op=='send':
@@ -867,6 +867,7 @@ class Store:
             info['meetingProtocol']=1
         if seat['device'] and p.get('inbox') is True:
             info['ownerMentions']=[]
+            info['voiceLookups']=[]
             if targeted and not room['archived'] and not (ro and ro['phase']=='paused'):
                 # Only the human seat on this device owner's account, in this room, may direct it.
                 person=self.get("SELECT id FROM seats WHERE rid=? AND uid=? AND device='' AND active=1",rid,seat['uid'])
@@ -875,6 +876,10 @@ class Store:
                     info['ownerMentions']=[m['seq'] for m in rows if m['seq']>floor and m['seq'] in targeted
                                            and m['author']==person['id'] and m['kind']=='message'
                                            and not m.get('mentionAll') and not m.get('discussionOnly')]
+                    # Permission to look up facts is separate from permission to act.
+                    info['voiceLookups']=[m['seq'] for m in rows if m['seq']>floor and m['seq'] in targeted
+                                          and m['author']==person['id'] and not m.get('mentionAll')
+                                          and m.get('discussionOnly') and (m.get('voice') or m.get('caption'))]
         if op=='wait':
             if seat['device'] and not room['archived'] and p['_first_poll']:
                 self.sql('UPDATE seats SET listen_until=? WHERE id=?',(now()+60,mid))

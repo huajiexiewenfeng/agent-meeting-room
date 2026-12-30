@@ -12,7 +12,7 @@ function deferred(){
   const promise=new Promise((yes,no)=>{resolve=yes;reject=no})
   return {promise,resolve,reject}
 }
-async function fixture({native=false,barge=false,guest=false,aloud=true}={}){
+async function fixture({native=false,barge=false,guest=false,aloud=true,stallFirst=false}={}){
   const events={},calls=[],played=[],delays=new Map(),raw=[]
   const track={enabled:false,readyState:'live'},bar={replaceChildren(){this.innerHTML=''}},confirm={}
   const asr=deferred(),tts=deferred(),next=deferred()
@@ -31,7 +31,12 @@ async function fixture({native=false,barge=false,guest=false,aloud=true}={}){
     energy,resample:async chunks=>({length:chunks.length}),
     transcribe(wave,signal){asrSignal=signal;return asr.promise},
     sendAudio:async(wav,meta,signal)=>{raw.push({wav,meta,signal});return {id:22+raw.length,lane:'voice'}},
-    playFloor(req,ready){if(!ready())return;played.push(req);return (played.length===1?tts:next).promise},
+    playFloor(req,ready){
+      if(stallFirst&&!played.length){played.push(req);return tts.promise}
+      if(!ready())return
+      played.push(req)
+      return (played.length===1?tts:next).promise
+    },
     stopPlayer(){stopped++},release(){released++}
   }
   const check={checked:false}
@@ -233,4 +238,44 @@ test('an ASR cough label cannot wake the original conversation or suppress typed
   assert.equal(r.calls.length,0)
   await r.ctrl.sendText('咳嗽声','typed')
   assert.equal(r.calls.length,1)
+})
+test('muted private calls with headphone interruption keep all queued answers and never reopen the microphone',async()=>{
+  const r=await fixture({native:true,barge:true})
+  r.speak();r.speak();await settle()
+  assert.equal(r.raw.length,2)
+  r.click('mute')
+  r.ctrl.observe([...r.reply(23),...r.reply(24)])
+  const stops=r.stopped()
+  r.speak();await settle()
+  assert.equal(r.stopped(),stops)
+  assert.equal(r.track.enabled,false)
+  assert.equal(r.raw.length,2)
+  r.tts.resolve();await settle()
+  assert.deepEqual(r.played.map(p=>p.question),[23,24])
+  r.next.resolve();await settle()
+  assert.equal(r.track.enabled,false)
+  assert.match(r.bar.innerHTML,/麦克风已静音/)
+  r.ctrl.stop()
+})
+test('stall before first sound does not strand queued replies when muted',async()=>{
+  const r=await fixture({native:true,barge:true,stallFirst:true})
+  r.speak();r.speak();await settle()
+  r.click('mute')
+  r.ctrl.observe([...r.reply(23),...r.reply(24)])
+  r.delays.get(60000)()
+  assert.deepEqual(r.played.map(p=>p.question),[23,24])
+  assert.ok(!r.track.enabled)
+  r.tts.resolve();r.next.resolve();await settle()
+  r.ctrl.stop()
+})
+test('a single broken answer does not switch the call to text or discard following answers',async()=>{
+  const r=await fixture({native:true,barge:true})
+  r.speak();r.speak();await settle()
+  r.click('mute')
+  r.ctrl.observe([...r.reply(23),...r.reply(24)])
+  r.tts.reject(Error('unreadable clip'));await settle()
+  assert.deepEqual(r.played.map(p=>p.question),[23,24])
+  r.next.resolve();await settle()
+  assert.equal(r.track.enabled,false)
+  r.ctrl.stop()
 })

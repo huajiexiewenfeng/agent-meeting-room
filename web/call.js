@@ -31,21 +31,32 @@ window.voiceCall=(()=>{
     const attempt=joining={room}
     dismiss()
     voiceUI.stopPlayer()
+    // Use this click to enable output once. Muting closes the capture
+    // context, so room speech needs its own independent playback context.
+    let output
+    try{
+      output=new AudioContext()
+      output.resume().catch(()=>{})
+    }catch{} // Browsers without Web Audio can still use the media player.
     try{
       const x=await api('call_join',{room,consent:true,handsFree:true})
       if(joining!==attempt||room!==attempt.room){
         send({...x,room:attempt.room},'leave').catch(()=>{})
         return
       }
-      const s=active={...x,room,self:data.self,links:new Map(),controller:new AbortController(),muted:true,
+      const s=active={...x,room,self:data.self,links:new Map(),controller:new AbortController(),muted:true,output,
                       floor:null,caption:null,stage:'',retries:0,last:Date.now(),mic:null,loading:false,
                       armed:'',sharing:false,serial:0,cooldown:0,turns:[],working:null}
+      output=null
       try{
         renew(s)
         sync(s,x)
         poll(s)
       }catch(err){leave();throw err}
-    }finally{if(joining===attempt)joining=null}
+    }finally{
+      output?.close().catch(()=>{})
+      if(joining===attempt)joining=null
+    }
   }
   function discard(s,link){
     if(!link)return
@@ -64,6 +75,7 @@ window.voiceCall=(()=>{
     s.transcription?.abort()
     closeMic(s)
     if(s.floor)voiceUI.stopPlayer()
+    s.output?.close().catch(()=>{})
     for(const link of s.links.values())discard(s,link)
     if($('#callBar'))$('#callBar').replaceChildren()
     if(data&&room===s.room)data.callCount=Math.max(0,s.members.length-1)
@@ -437,7 +449,7 @@ window.voiceCall=(()=>{
       <div class="callExplain">${host?'<p>AI 会分段读完回答。有人插话或点「打断播报」时，全场停止播报。每位参会者分别决定是否开启语音点名。</p>':''}
         <p><strong>先说一位 AI 的名字或编号，再说问题。</strong>${esc(example)}</p>
         <div class="callList">${list||'房间里还没有 AI'}</div>
-        <p>开启点名后，本服务器会转写你的发言，不保存原音。默认只在房间发布点名问答。AI 会参考本场已共享的发言和问答，语音只用于讨论。</p>
+        <p>开启点名后，本服务器会转写你的发言，不保存原音。默认只在房间发布点名问答。点名自己的 AI 时，它可以只读核对本地资料，相关片段可能留在原会话和模型服务中。答复全房间可见，语音只用于讨论。</p>
         ${canListen&&s.supportsSharing&&cmd!=='aliases'?`<label class="callShareChoice">
           <input id="shareSpeech" type="checkbox" aria-label="同时共享我的普通发言">
           <span><b>同时共享我的普通发言</b><small>${notice}</small></span></label>`:''}
@@ -588,9 +600,10 @@ window.voiceCall=(()=>{
             floor.progress=' · '+part+'/'+total
             status(s)
           }
-        })
+        },s.output?.state==='running'?s.output:null)
     }catch(e){
-      if(alive(s)&&s.floor===floor&&e.name!=='AbortError')toast('这次播报未能播放，请查看文字或点朗读')
+      if(alive(s)&&s.floor===floor&&e.name!=='AbortError')
+        toast((e.failedPart?'第 '+e.failedPart+'/'+e.totalParts+' 段':'这次播报')+'未能播放，请查看文字或点朗读')
     }finally{
       if(alive(s)&&s.floor===floor&&!floor.interrupted){
         send(s,'played',{key:floor.key}).catch(()=>{})

@@ -174,9 +174,31 @@ const voiceUI=(()=>{
     updatePlayer()
   }
   async function readPart(p,req,part){
-    const r=await speechAPI('speech',JSON.stringify({...req,part}),p.abort.signal)
-    if(!r.ok)throw Error((await r.json()).error||'朗读暂不可用')
-    return {file:await r.blob(),count:Number(r.headers.get('X-Speech-Parts'))}
+    // Only retry fetching an unplayed clip. Never resend a question, replay
+    // audio, or retry a revoked grant / a changed conversation.
+    const signal=p.abort.signal
+    for(let attempt=0;;attempt++){
+      signal.throwIfAborted()
+      try{
+        const r=await speechAPI('speech',JSON.stringify({...req,part}),signal)
+        if(!r.ok){
+          const body=await r.json().catch(()=>({}))
+          throw Object.assign(Error(body?.error||'朗读暂不可用'),{status:r.status})
+        }
+        const count=Number(r.headers.get('X-Speech-Parts'))
+        const file=await r.blob()
+        if(file.size===0)throw Object.assign(Error('这段语音为空'),{name:'EncodingError'})
+        const buffer=p.ctx?await p.ctx.decodeAudioData(await file.arrayBuffer()):null
+        return {file,buffer,count}
+      }catch(e){
+        if(signal.aborted||attempt>=2||!(['TypeError','EncodingError'].includes(e.name)||[408,429,500,502,503,504].includes(e.status)))throw e
+        await new Promise((resolve,reject)=>{
+          const cancel=()=>{clearTimeout(timer);reject(signal.reason)}
+          const timer=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve()},attempt?800:250)
+          signal.addEventListener('abort',cancel,{once:true})
+        })
+      }
+    }
   }
   async function speak(btn){
     if(window.directVoice?.active())return toast('请先结束连续语音对话')
@@ -226,15 +248,39 @@ const voiceUI=(()=>{
       if(playing!==p||beforePlay?.()===false)return
       const count=part.count
       if(!Number.isSafeInteger(count)||count<1)throw Error('语音分段无效')
-      const audio=p.audio=new Audio()
+      // Private calls already have a user-activated AudioContext. Each clip
+      // goes to that same output, independently of the microphone track.
+      const audio=p.ctx?null:(p.audio=new Audio())
       for(let index=0;index<count&&playing===p;index++){
         if(part.count!==count)throw Error('语音内容已变化，请查看文字')
-        if(p.url)URL.revokeObjectURL(p.url)
-        p.url=URL.createObjectURL(part.file)
-        audio.src=p.url
         p.loading=false;updatePlayer()
         let next
+        const started=()=>{
+          if(playing!==p)return
+          progress?.(index+1,count)
+          if(index+1<count&&playing===p)next=readPart(p,req,index+1).catch(error=>({error}))
+        }
         await new Promise((resolve,reject)=>{
+          if(p.ctx){
+            const source=p.ctx.createBufferSource()
+            source.buffer=part.buffer
+            source.connect(p.ctx.destination)
+            const finish=()=>{
+              signal.removeEventListener('abort',cancel)
+              source.onended=null
+              source.disconnect()
+              resolve()
+            }
+            const cancel=()=>{finish();source.stop()}
+            source.onended=finish
+            signal.addEventListener('abort',cancel,{once:true})
+            try{source.start();started()}
+            catch(e){signal.removeEventListener('abort',cancel);source.onended=null;source.disconnect();reject(e)}
+            return
+          }
+          if(p.url)URL.revokeObjectURL(p.url)
+          p.url=URL.createObjectURL(part.file)
+          audio.src=p.url
           const finish=error=>{
             signal.removeEventListener('abort',cancel)
             audio.onended=audio.onerror=null
@@ -245,25 +291,22 @@ const voiceUI=(()=>{
           signal.addEventListener('abort',cancel,{once:true})
           audio.onended=cancel
           audio.onerror=()=>finish(Error('无法播放这段音频'))
-          audio.play().then(()=>{
-            if(playing!==p)return
-            progress?.(index+1,count)
-            if(index+1<count&&playing===p)next=readPart(p,req,index+1).catch(error=>({error}))
-          }).catch(finish)
+          audio.play().then(started).catch(finish)
         })
         if(playing!==p||index+1===count)return
         if(!next)throw Error('未能播放下一段')
         p.loading=true;updatePlayer()
         part=await next
         if(playing!==p)return
-        if(part.error)throw part.error
+        if(part.error)throw Object.assign(Error(part.error.message),{
+          name:part.error.name,status:part.error.status,failedPart:index+2,totalParts:count})
       }
     }catch(e){
       if(playing===p)throw e
     }finally{if(playing===p)stopPlayer()}
   }
-  function playFloor(req,beforePlay,progress){
-    return playParts(start({floor:true}),req,beforePlay,progress)
+  function playFloor(req,beforePlay,progress,ctx){
+    return playParts(start({floor:true,ctx}),req,beforePlay,progress)
   }
   function playError(e){
     if(e.name==='AbortError')return

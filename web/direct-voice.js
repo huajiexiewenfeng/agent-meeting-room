@@ -79,8 +79,8 @@ window.directVoice=(()=>{
     s.capture?.close()
     s.gate?.reset()
     voiceUI.release(s.stream)
-    s.ctx?.close().catch(()=>{})
     if(s.player)voiceUI.stopPlayer()
+    s.ctx?.close().catch(()=>{})
     draw()
     if(message||dropped)toast(message||'语音已结束，未发送的内容已取消，请核对发送记录')
   }
@@ -106,7 +106,7 @@ window.directVoice=(()=>{
     clearTimeout(old.timer)
     voiceUI.stopPlayer()
     if(old.audible)resume(s)
-    else sync(s)
+    else{sync(s);playNext(s)}
   }
   async function playNext(s){
     if(!live(s)||s.player||!s.speak||s.saying||s.cooldown||!s.answers.length)return
@@ -116,7 +116,7 @@ window.directVoice=(()=>{
       if(current!==s||s.player!==player)return
       clearTimeout(player.timer)
       player.timer=setTimeout(()=>{
-        if(current===s&&s.player===player){s.speak=false;interrupt(s);toast('播放超时，已切到文字回复')}
+        if(current===s&&s.player===player){interrupt(s);toast('这条回答播放超时，可结束通话后重新朗读')}
       },60000)
       player.progress=total>1?' · '+part+'/'+total:''
       draw()
@@ -129,12 +129,10 @@ window.directVoice=(()=>{
         player.audible=true
         sync(s)
         return true
-      },progress)
+      },progress,s.ctx)
     }catch(e){
       if(live(s)&&s.player===player){
-        s.speak=false
-        s.answers.length=0
-        toast('播放失败，已切到文字回复，可继续说话')
+        toast((e.failedPart?'第 '+e.failedPart+'/'+e.totalParts+' 段未能播放':'这条回答没有播完')+'，可结束通话后重新朗读')
       }
     }finally{
       clearTimeout(player.timer)
@@ -260,7 +258,7 @@ window.directVoice=(()=>{
         activity:talking=>{
           if(!live(s))return
           s.saying=talking
-          if(talking&&s.barge&&s.player?.audible)interrupt(s)
+          if(talking&&s.barge&&!s.muted&&s.player?.audible)interrupt(s)
           draw()
           if(!talking)Promise.resolve().then(()=>playNext(s))
         },
@@ -291,7 +289,7 @@ window.directVoice=(()=>{
     const route=config.guest?null:config.route,asr=voiceUI.caps.asr,tts=voiceUI.caps.tts
     if(!asr&&!route)return toast('暂未启用语音识别，这位 AI 也未开放原声输入')
     if(config.rev==null)return toast('语音暂不可用，请确认 AI 在线且 Skill 不低于 1.15.0')
-    const consent=config.guest?`<p class="voiceNotice">${config.original?'文字将进入并保留在原工作会话。':''}从本次发送起，所属人 ${esc(config.owner)} 可查看你和 AI 的新问答及附件。</p>`:''
+    const consent=config.guest?`<p class="voiceNotice">${config.original?'文字将进入并保留在原工作会话。':''}从本次发送起，所属人 ${esc(config.owner)} 可查看你和 AI 的新问答及附件。</p>`:'<p class="voiceNotice">问自己的 AI 时，可只读核对本机代码和文件。相关片段会交给原会话的模型，可能留存。</p>'
     dialog('与 '+config.name+' 语音对话',`<div class="callExplain talkSetup">
       <p>说完停顿约 1 秒自动发送。浏览器会过滤短促杂音，太短的字音可能被忽略。等回答时可以继续说或打字。通话只讨论，不派工。</p>
       <fieldset><legend>把什么发给 AI</legend>
@@ -300,7 +298,7 @@ window.directVoice=(()=>{
       ${route?`<label><input id="rawVoice" name="talkInput" type="radio" value="audio"><span><b>直发原声</b>仅本人。服务器临时中转，原会话和它使用的模型会收到音频，可能留存。聊天记录只显示时长。</span></label>`:''}
       </fieldset>
       ${tts?`<label><input id="replyAloud" type="checkbox" checked>AI 分段读完回答，可随时打断或切到文字</label>
-        <label><input id="voiceBarge" type="checkbox">我戴了耳机，允许说话打断 AI</label>`:'<p>未启用播报，AI 会用文字回复。</p>'}
+        <label><input id="voiceBarge" type="checkbox">我戴了耳机，开麦时允许说话打断 AI</label>`:'<p>未启用播报，AI 会用文字回复。</p>'}
       ${consent}<small>离开页面会关麦。外放时点「打断」可插话。</small></div>`,
       btn('取消','close')+'<button type="button" id="startTalk" class="btn primary">确认并开麦</button>')
     const raw=$('#rawVoice'),lang=$('#talkLang'),confirm=$('#startTalk')

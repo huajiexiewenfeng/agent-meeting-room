@@ -137,3 +137,123 @@ test('manual local-device reading continues past 600 characters without a remote
   await tick()
   assert.equal(played.length,n)
 })
+
+// This replicates continuous private calls in which Chrome lets the first
+// play() through but rejects a new media source in the middle of the answer.
+function connectedPlayer(failure){
+  const requests=[],heard=[],errors=[],pending=[],buffers=new Map()
+  const document={addEventListener(){},querySelectorAll(){return []}}
+  const window={addEventListener(){}}
+  class Audio {
+    async play(){
+      if(heard.length)throw Object.assign(Error('no new user activation'),{name:'NotAllowedError'})
+      heard.push(this.src)
+      pending.push(()=>this.onended?.())
+    }
+    pause(){} removeAttribute(){} load(){}
+  }
+  const context={
+    state:'running',destination:{},
+    async decodeAudioData(bytes){
+      const id=new Uint8Array(bytes)[0]
+      if(id===255)throw Object.assign(Error('truncated audio'),{name:'EncodingError'})
+      return {id}
+    },
+    createBufferSource(){
+      return {connect(dest){assert.equal(dest,context.destination)},disconnect(){},stop(){this.stopped=true},
+        start(){const id=this.buffer.id;heard.push(id);buffers.set(id,this);pending.push(()=>this.onended?.())}}
+    }
+  }
+  const fetch=async(path,opts)=>{
+    if(path==='/chat/health')return {json:async()=>({speech:{tts:true}})}
+    const req=JSON.parse(opts.body)
+    requests.push(req)
+    const n=requests.filter(p=>p.part===req.part).length
+    const bad=failure?.(req.part,n)
+    if(bad){
+      errors.push(bad)
+      if(bad==='network')throw new TypeError('fetch failed')
+      if(['empty','truncated'].includes(bad))return {ok:true,headers:{get:()=>'3'},
+        blob:async()=>new Blob(bad==='empty'?[]:[Uint8Array.of(255)])}
+      return {ok:false,status:bad,json:async()=>({error:'clip unavailable'})}
+    }
+    return {ok:true,headers:{get:()=>'3'},blob:async()=>new Blob([Uint8Array.of(req.part)])}
+  }
+  const ctrl=runInNewContext(script+'\nvoiceUI',{window,document,base:'/chat/',Audio,fetch,AbortController,Blob,
+    URL:{createObjectURL(){return 0},revokeObjectURL(){}},setTimeout:fn=>setImmediate(fn),clearTimeout:clearImmediate})
+  const play=async(progress)=>ctrl.playFloor(dm,()=>true,progress,context)
+  const advance=async()=>{await tick();await tick();pending.shift()?.();await tick();await tick()}
+  return {play,advance,requests,heard,errors,buffers,ctrl}
+}
+test('a private answer uses one already-unlocked output context to finish all three clips',async()=>{
+  const f=connectedPlayer(),progress=[]
+  const p=f.play((part,total)=>progress.push([part,total])).catch(err=>err)
+  for(let j=0;j<3;j++)await f.advance()
+  assert.deepEqual(f.heard,[0,1,2])
+  assert.deepEqual(progress,[[1,3],[2,3],[3,3]])
+  assert.equal(await p,undefined)
+  assert.ok(!f.ctrl.busy())
+})
+test('temporary failure of the second audio request retries only that clip and never repeats the first',async()=>{
+  for(const fault of [429,503,'network','empty','truncated']){
+    const f=connectedPlayer((part,n)=>part===1&&n===1?fault:null)
+    const p=f.play().catch(err=>err)
+    for(let j=0;j<4;j++)await f.advance()
+    assert.deepEqual(f.requests.map(r=>r.part),[0,1,1,2])
+    assert.ok(f.requests.every(r=>r.id===14&&r.bot===17&&r.question===13))
+    assert.deepEqual(f.heard,[0,1,2])
+    assert.equal(await p,undefined)
+  }
+})
+test('stopping during a decoded private clip also drops the prefetched clip',async()=>{
+  const f=connectedPlayer()
+  const p=f.play()
+  await tick();await tick()
+  f.ctrl.stopPlayer()
+  await f.advance();await p
+  assert.deepEqual(f.heard,[0])
+  assert.equal(f.buffers.get(0)?.stopped,true)
+})
+test('revoked access on part two is final and is never retried',async()=>{
+  const f=connectedPlayer(part=>part===1?403:0)
+  const rejected=assert.rejects(f.play(),/clip unavailable/)
+  await f.advance();await rejected
+  assert.deepEqual(f.requests.map(r=>r.part),[0,1])
+  assert.deepEqual(f.heard,[0])
+})
+test('a permanent outage reports the first unplayed part and cannot loop',async()=>{
+  const f=connectedPlayer(part=>part===1?503:0)
+  const rejected=assert.rejects(f.play(),e=>e.failedPart===2&&e.totalParts===3)
+  for(let i=0;i<4;i++)await f.advance()
+  await rejected
+  assert.deepEqual(f.requests.map(r=>r.part),[0,1,1,1])
+  assert.deepEqual(f.heard,[0])
+})
+test('meeting audio stays on the output unlocked at join, even for a muted listener',async()=>{
+  const room=readFileSync(new URL('../web/call.js',import.meta.url),'utf8')
+  const events=[],voiceUI={stopPlayer(){},async playFloor(req,ok,progress,ctx){
+    assert.equal(req.scope,'room')
+    if(ok())events.push(ctx===output?'same':'wrong')
+  }}
+  let output
+  class AudioContext{
+    constructor(){output=this;this.state='running'}
+    async resume(){events.push('resume')}
+    async close(){events.push('close')}
+  }
+  const actions=runInNewContext(room.replace('return {header,phone,leave,active:',`return {join,activeCall:()=>active,broadcast,stub(){
+    renew=sync=poll=closeMic=updateHeader=()=>{}
+  },header,phone,leave,active:`),{
+    window:{addEventListener(){}},document:{addEventListener(){}},voiceUI,room:'a',data:{room:{},self:4},AudioContext,
+    AbortController,clearTimeout,base:'/chat/',fetch:async()=>{},dismiss(){},$:()=>null,
+    async api(op){if(op==='call_join'){events.push('join');return {members:[]}}}
+  })
+  actions.stub()
+  await actions.join()
+  const s=actions.activeCall()
+  try{
+    assert.ok(s.muted&&!s.mic)
+    await actions.broadcast(s,s.floor={key:'test',id:9})
+  }finally{actions.leave()}
+  assert.deepEqual(events,['resume','join','same','close'])
+})

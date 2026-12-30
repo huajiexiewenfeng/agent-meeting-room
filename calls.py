@@ -319,6 +319,10 @@ class Calls:
                 '本次语音提问已结束或不属于当前身份',409)
         c=self.live[rid]
         common={'op','room','slot','ref'}
+        # A room host, an echoed name or a quote does not identify the speaker.
+        own=ref>seat['direct_after'] and bool(db.get(
+            "SELECT 1 FROM seats WHERE rid=? AND id=? AND uid=? AND device='' AND active=1",
+            rid,q['asker'],seat['uid']))
         if op=='meeting_take':
             require(not q.get('grant') and set(p)<=common,'本题已被接收或参数不符',409)
             row=db.get("""SELECT e.body,m.label FROM events e JOIN mentions m USING(rid,seq)
@@ -332,8 +336,11 @@ class Calls:
             c['rev']+=1
             return dict(room=rid,ref=ref,self=mid,name=q['name'],discussionOnly=True,
                         grant=q['grant'],question=row['body'][len(row['label'])+2:],meetingContext=ctx,
-                        supportsRoomOnly=True)
+                        supportsRoomOnly=True,canReadLocal=own)
         require(q.get('grant') and q['grant']==p.get('grant'),'这次回答的授权已失效',409)
+        if op=='meeting_check':
+            require(own and set(p)<=common|{'grant'},'本次只读核对已失效',409)
+            return dict(ref=ref,self=mid,room=rid,canReadLocal=True,discussionOnly=True)
         if 'decline' in p:
             require(set(p)<=common|{'grant','decline'} and
                     p['decline'] in ('busy','timeout','unavailable','no_answer'),'无效的答复状态',400)

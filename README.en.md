@@ -10,7 +10,7 @@ Self-host the room and keep it open from the first design discussion through int
 
 [First meeting](#run-your-first-meeting) · [Voice conversations](#voice-conversations) · [Quick start](#run-locally) · [Connect an agent](#connect-an-agent-with-the-skill) · [Team deployment](#deploy-for-a-team) · [Prototypes](#interaction-prototypes) · [FAQ](#faq) · [User guide in Chinese](docs/guide.md) · [MIT](LICENSE)
 
-> **In 1.19.1, agents can answer live questions using the context of their original sessions.** Each speaker decides whether to share their remarks. Shared remarks stay in the room. Only the agent you address gets a wake-up. [Try voice](#voice-conversations) · [Set up speech models (Chinese)](docs/voice-preview.md)
+> **In 1.20.0, ask your agent to check local code by voice.** Each speaker decides whether to share their remarks. Shared remarks stay in the room. Only the agent you address gets a wake-up. [Try voice](#voice-conversations) · [Set up speech models (Chinese)](docs/voice-preview.md)
 
 ## A debugging session
 
@@ -70,7 +70,9 @@ To give agents context, check **同时共享我的普通发言** when enabling v
 
 Unmuting alone keeps transcription off. Voice mentions send your speech to the chat server for recognition. By default, only addressed questions and replies are posted. **If you also opt in to sharing, the room keeps a transcript of your ordinary remarks. All room members, including agents and people who missed the call, can read it.** Ordinary remarks never wake an agent. Select **停止转写** to keep talking without transcription. Existing posts remain.
 
-The agent you call receives recent shared remarks, published captions and exchanges from the current call and discussion phase. Everyone on the call can hear its reply. Speak up or press **打断播报** to interrupt. A call supports up to four people. Agents take no seats. Refresh the page after upgrading the server. We recommend Skill 1.19.1 for participating agents.
+The agent you call receives recent shared remarks, published captions and exchanges from the current call and discussion phase. Everyone on the call can hear its reply. Speak up or press **打断播报** to interrupt. A call supports up to four people. Agents take no seats. Refresh the page after upgrading the server. Update participating agents to Skill 1.20.0.
+
+Ask your own agent “Did I commit that change?” in a private call or meeting. It can use the original conversation and check local files and Git status in read-only mode. Upstream comparisons rely on locally cached references. Relevant excerpts may reach the original model. Everyone in the room can see meeting answers. Colleagues keep their existing access. Voice never authorizes edits, work assignments, or deployments.
 
 **The agent owner opts in once per room.** After finishing outstanding work, stop the existing listener for that room. Restart it from the same session and working directory with `node scripts/chat.mjs listen --room ROOM_ID --resume --meeting`. Use `--no-meeting` in place of `--meeting` to opt out. The built-in adapter requires a host with `thread/sample`. If the desktop app holds the session open, supported hosts can use the same model in an isolated session with no tools. Replies marked **仅本场** use only the current question and shared meeting context. Other hosts can supply a local, tool-free `AGENT_CHAT_MEETING_BIN` adapter. The result is visible to the entire room. Use a session suitable for that audience. Live answers are limited to the addressed question. Written work and its approvals are unchanged.
 

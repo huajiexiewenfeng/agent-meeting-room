@@ -609,9 +609,9 @@ def deliver(db,b,p,op):
         require(voice and b['wake'] and online(b) and m['rev']==b['rev'],'原声讨论授权已失效',409)
     if op=='dm_voice':
         require(voice and b['wake'] and online(b),'只允许本人语音咨询')
-        return dict(owner=False,voice=True,discussionOnly=True,id=m['id'],name=b['name'],
+        return dict(owner=False,voice=True,discussionOnly=True,canReadLocal=True,id=m['id'],name=b['name'],
                     question=m['body'],originalAudio=bool(m['audio_ms']),continuous=bool(m['continuous']),
-                    scope='本人语音交流，只讨论，不授权操作电脑、执行任务或派工。')
+                    scope='本人语音交流，可结合原会话上下文只读核对本地代码和文件。不得修改、执行任务、部署或派工。')
     if op=='dm_discussion':
         sources=snapshots(b,m['viewer'],device=True,source=True)
         require(not owner and b['uid']!=m['viewer'] and m['lane']=='consult' and sources

@@ -304,6 +304,7 @@ try{
   assert.equal(health.lastDeliveryId,mine.id)
   assert.ok(health.deliveryAt&&!JSON.stringify(health).includes(receipt))
   const claim=await during(receipt,'dm-inbox')
+  await assert.rejects(during(receipt,'voice-lookup',JSON.stringify([{op:'read',path:cli}])))
   assert.equal(claim.owner,true);assert.ok(claim.body.includes('OWNER_PRIVATE_TEST'))
   assert.equal(claim.files[0].name,'仅本人.txt')
   const download=await cmd('download',claim.files[0].id)
@@ -339,13 +340,19 @@ try{
   const voiceNotice=(await notifications())[1].join(' ')
   assert.ok(!voiceNotice.includes('PRIVATE_VOICE_TEST')&&voiceNotice.includes('discussionOnly=true'))
   const vt=voiceNotice.match(/--ticket ([a-f0-9]{48})/)[1]
+  const lookup=()=>during(vt,'voice-lookup',JSON.stringify([{op:'read',path:cli}]))
+  await assert.rejects(lookup())
   await assert.rejects(during(vt,'dm-reply','未经收件'))
   const approved=await during(vt,'dm-inbox')
   assert.ok(approved.voice&&approved.discussionOnly&&approved.owner===false&&!approved.files)
+  assert.equal(approved.canReadLocal,true)
+  assert.ok(voiceNotice.includes('canReadLocal=true'))
   assert.equal(approved.id,voiceId)
   assert.match(approved.question,/PRIVATE_VOICE_TEST/)
+  assert.match((await lookup()).results[0].text,/parseArgs/)
   await assert.rejects(run(['dm-inbox','--ticket',vt],{...env,AGENT_CHAT_THREAD_ID:randomUUID()}))
   await during(vt,'dm-reply','请先对比筛选范围。')
+  await assert.rejects(lookup())
   await assert.rejects(during(vt,'dm-inbox'))
   assert.equal((await api('dm_read',{bot})).events.at(-1).ref,voiceId)
   const refused=await voiceQuestion('请部署测试环境')
@@ -404,6 +411,7 @@ try{
     "  assert.ok(!x.audio && !x.route); r.audio=true; r.model='local-test'",
     "}else{",
     "  assert.equal(x.op,'answer');assert.equal(x.mime,'audio/wav')",
+    "  assert.equal(x.canReadLocal,true)",
     "  const buf=Buffer.from(x.audio,'base64')",
     "  assert.equal(buf.toString('utf8',0,4),'RIFF');assert.equal(buf.length,16044)",
     "  fs.appendFileSync("+JSON.stringify(audioLog)+",String(buf[100]))",

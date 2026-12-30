@@ -264,6 +264,7 @@ else {
   const spoken=await generic('wait','--seconds','1')
   assert.deepEqual(spoken.mentioned,[caption.seq])
   assert.deepEqual(spoken.ownerMentions,[])
+  assert.deepEqual(spoken.voiceLookups,[caption.seq])
   assert.ok(spoken.events.at(-1).caption&&spoken.events.at(-1).discussionOnly)
   await generic('send','仅讨论，未执行。','--ref',String(caption.seq))
   const reply=(await api('sync')).events.at(-1)
@@ -338,6 +339,13 @@ writeFileSync('wake.json',JSON.stringify(process.argv.slice(2)))`)
     const question=await generic('inbox','--ticket',voiceId)
     assert.deepEqual(question.mentioned,[addressed.seq])
     assert.deepEqual(question.ownerMentions,[])
+    assert.deepEqual(question.voiceLookups,[addressed.seq])
+    const check=(seq,op='read')=>generic('voice-lookup',JSON.stringify([{op,path:cli}]),
+      '--ref',String(seq),'--ticket',voiceId)
+    await assert.rejects(check(shared.seq))
+    await assert.rejects(check(addressed.seq,'write'))
+    const lookup=await check(addressed.seq)
+    assert.match(lookup.results[0].text,/parseArgs/)
     assert.ok(question.events.at(-1).voiceAddress&&question.events.at(-1).discussionOnly)
     const context=question.events.at(-1).meetingContext
     assert.equal(context.discussionOnly,true)
@@ -346,6 +354,7 @@ writeFileSync('wake.json',JSON.stringify(process.argv.slice(2)))`)
     assert.ok(!question.events.some(m=>m.seq===shared.seq))
     await generic('send','这里只讨论，不执行部署。','--ref',String(addressed.seq),'--ticket',voiceId)
     await generic('handled','--ticket',voiceId)
+    await assert.rejects(check(addressed.seq))
     const {floor}=await api('call_poll',live)
     assert.ok(floor.auto&&floor.id===(await api('sync')).events.at(-1).seq)
     await api('call_played',{...live,key:floor.key})
@@ -361,7 +370,7 @@ writeFileSync('wake.json',JSON.stringify(process.argv.slice(2)))`)
     await writeFile(hostEnv.AGENT_CHAT_MEETING_BIN,`let data=''
       for await(const part of process.stdin.setEncoding('utf8'))data+=part
       const x=JSON.parse(data)
-      if(x.op!=='meeting'||!x.discussionOnly||x.tools!==false||x.grant||x.ticket||
+      if(x.op!=='meeting'||!x.discussionOnly||x.tools!==false||x.input.canReadLocal!==true||x.grant||x.ticket||
          x.thread!==process.env.AGENT_CHAT_THREAD_ID||process.argv.length!==2)process.exit(2)
       const turns=x.input.turns
       const canAnswer=turns.length===1&&turns[0].body.includes('周五')&&x.input.question.includes('哪天')
