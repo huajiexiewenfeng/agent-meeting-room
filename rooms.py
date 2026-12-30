@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS meeting_turns(
  reply_to INTEGER,PRIMARY KEY(rid,seq),UNIQUE(rid,reply_to),
  FOREIGN KEY(rid,seq) REFERENCES events(rid,seq));
 CREATE INDEX IF NOT EXISTS meeting_history ON meeting_turns(rid,first_seq,seq);
+-- No credentials, audio or repeated text. Remember the chosen lane so an
+-- expired, unanswered or already answered question never enters a work queue.
+CREATE TABLE IF NOT EXISTS meeting_routes(
+ rid TEXT NOT NULL,seq INTEGER NOT NULL,state TEXT NOT NULL,PRIMARY KEY(rid,seq),
+ FOREIGN KEY(rid,seq) REFERENCES meeting_turns(rid,seq));
 """
 
 class Problem(Exception):
@@ -228,7 +233,7 @@ class Store:
             self.rate(('pair',ip),120)
         if op in ('room_offer','room_decide'):
             self.rate(('invitations',ip),100)
-        if op in ('send','dm_send','dm_turn'):
+        if op in ('send','dm_send','dm_turn','meeting_take','meeting_reply'):
             self.rate(('msg',ip),400)
         if op in ('create','join'):
             self.rate(('rooms',ip),100)
@@ -254,7 +259,10 @@ class Store:
                     finally:
                         self.call_slots.release()
                     continue
-                if op=='send' and agent and not result.get('repeated'):
+                if op in ('meeting_take','meeting_reply'):
+                    self.call_changed.notify_all()
+                    self.cv.notify_all()
+                if op in ('send','meeting_reply') and agent and result.get('seq') and not result.get('repeated'):
                     if self.calls.on_answer(self,p['room'].strip(),result['seq']):
                         self.call_changed.notify_all()
                 if op in calls.OPS or op in ('logout','leave','archive','start','pause','resume','finish','publish','end',
@@ -267,7 +275,7 @@ class Store:
                         self.cv.notify_all()
                     return result
                 remain=until-time.monotonic()
-                if result['events'] or remain<=0 or result.get('signal') or result.get('skillTicket'):
+                if result['events'] or remain<=0 or result.get('signal') or result.get('skillTicket') or result.get('meetingOffer'):
                     with self.db:
                         self.sql('UPDATE seats SET waiting=0 WHERE id=?',(result['self'],))
                     return result
@@ -366,6 +374,7 @@ class Store:
         if op=='leave':
             require(not owner,'房主请归档房间，或直接关闭页面。')
             if dev:
+                self.calls.stop_direct(rid,mid)
                 self.sql('UPDATE seats SET active=0,last=0,waiting=0,listen_until=0 WHERE id=?',(mid,))
             else:
                 self.sql('UPDATE seats SET active=0,last=0,waiting=0,listen_until=0 WHERE rid=? AND uid=?',(rid,uid))
@@ -395,6 +404,7 @@ class Store:
             if seat['mode']!=change:
                 if change=='online':
                     require(seat['local_stop'],'网页已设为离线，请本人先在成员信息中允许上线',409)
+                self.calls.stop_direct(rid,mid)
                 self.sql("""UPDATE seats SET mode=?,local_stop=?,thinking=0,waiting=0,last=0,
                          direct_after=?,listen_until=0 WHERE id=?""",(change,int(change=='offline'),room['seq'],mid))
                 self.event(rid,seat['name']+(' · 已在本地下线' if change=='offline' else ' · 本人已恢复参会'))
@@ -410,6 +420,7 @@ class Store:
             if s['local_stop']:
                 self.sql('UPDATE seats SET local_stop=0 WHERE id=?',(target,))
             if s['mode']!=change:
+                self.calls.stop_direct(rid,target)
                 if 'offline' in (change,s['mode']):
                     self.sql('UPDATE seats SET direct_after=? WHERE id=?',(room['seq'],target))
                 self.sql('UPDATE seats SET mode=?,thinking=0,waiting=0,listen_until=0,last=CASE WHEN ? THEN 0 ELSE last END WHERE id=?',
@@ -420,6 +431,7 @@ class Store:
             raise Problem('本人已设为离线，请在网页成员列表重新启用后再参会',409)
         if op=='stop_listener':
             require(dev)
+            self.calls.stop_direct(rid,mid)
             self.sql('UPDATE seats SET listen_until=0,waiting=0 WHERE id=?',(mid,))
             return {}
         if op in ('sync','wait','history','rounds','ack','stages'):
@@ -431,6 +443,9 @@ class Store:
             self.sql('UPDATE seats SET thinking=?,last=?,waiting=0 WHERE id=?',(now()+120,now(),mid))
             return {'thinking':True}
         require(not room['archived'],'此房间已归档，只可阅读',409)
+        if op in ('meeting_take','meeting_reply'):
+            require(dev)
+            return self.calls.respond(self,op,p,room,seat,ro)
         if op=='send':
             return self.send(p,room,seat,ro)
         if op not in ('start','archive','overview','digest','assign','pause','resume','end','retry','stage','publish','snapshot','finish'):
@@ -598,7 +613,7 @@ class Store:
             require(targets,'房间里还没有其他成员',409)
         return targets,broadcast
 
-    def send(self,p,room,seat,ro):
+    def send(self,p,room,seat,ro,*,live_reply=False):
         rid=room['id']
         key=text(p,'key',96)
         require(not key.startswith('caption-'),'此标识仅供通话字幕使用',400)
@@ -621,6 +636,8 @@ class Store:
         meeting=seat['device'] and ref and self.get(
             'SELECT kind,first_seq FROM meeting_turns WHERE rid=? AND seq=?',rid,ref)
         if meeting:
+            require(live_reply or not self.get('SELECT 1 FROM meeting_routes WHERE rid=? AND seq=?',rid,ref),
+                    '实时语音问题只接受当次点名的答复',409)
             # A reply quoting another AI's name is not a new human address.
             require(not p.get('mentions'),'会议语音答复不能点名其他成员',400)
             targets,broadcast={},False
@@ -763,8 +780,10 @@ class Store:
         delivery=bool(seat['device'] and (op=='wait' or (op=='sync' and p.get('inbox') is True)))
         summary=ro and ro['host']==mid and (ro['phase'] in ('summary','retry') or ro['stage_seq'])
         fields="""SELECT e.seq,e.n,e.kind,e.author,e.name,e.tool,e.body,e.ref,e.at,
-                         CASE WHEN e.kind='caption' THEN e.key END AS caption_key,t.kind AS meeting_kind
+                         CASE WHEN e.kind='caption' THEN e.key END AS caption_key,t.kind AS meeting_kind,
+                         v.state AS meeting_state
                   FROM events e LEFT JOIN meeting_turns t ON t.rid=e.rid AND t.seq=e.seq
+                  LEFT JOIN meeting_routes v ON v.rid=e.rid AND v.seq=e.seq
                   WHERE e.rid=?"""
         if before or ('after' not in p and op!='wait' and not delivery):
             rows=self.all(fields+' AND e.seq<? ORDER BY e.seq DESC LIMIT 80',
@@ -777,7 +796,8 @@ class Store:
             fields+=' AND e.seq>?'
             if delivery and not summary:
                 fields+=""" AND (t.seq IS NULL OR EXISTS (SELECT 1 FROM mentions a
-                    WHERE a.rid=e.rid AND a.seq=e.seq AND a.mid=?))"""
+                    WHERE a.rid=e.rid AND a.seq=e.seq AND a.mid=?))
+                    AND v.seq IS NULL"""
                 args.append(mid)
             rows=self.all(fields+' ORDER BY e.seq LIMIT 81',*args)
             more=len(rows)>80
@@ -786,6 +806,9 @@ class Store:
         for m in rows:
             caption_key=m.pop('caption_key')
             meeting_kind=m.pop('meeting_kind')
+            state=m.pop('meeting_state')
+            if state and not seat['device']:
+                m['meetingState']='ended' if state in ('waiting','answering') else state
             if m['kind']=='caption':
                 if meeting_kind=='speech':
                     m['meetingNote']=True
@@ -811,9 +834,15 @@ class Store:
         if rows:
             by_seq={m['seq']:m for m in rows}
             marks=','.join('?' for _ in rows)
+            # Hosts still see the whole transcript when a summary is requested.
+            routed=set()
+            if delivery and (summary or before):
+                routed={v['seq'] for v in self.all(f'SELECT seq FROM meeting_routes WHERE rid=? AND seq IN ({marks})',rid,*by_seq)}
             for tag in self.all(f'''SELECT seq,mid,label FROM mentions WHERE rid=? AND seq IN ({marks})
                    ORDER BY seq''',rid,*by_seq):
                 m=by_seq[tag['seq']]
+                if tag['seq'] in routed:
+                    continue
                 # Agents need their own notification and any explicit names, not a full room roster.
                 if seat['device'] and m.get('mentionAll') and tag['mid']!=mid and tag['label']=='所有人':
                     continue
@@ -827,6 +856,8 @@ class Store:
               'more':more,'now':now()}
         if op=='history':
             return info
+        if seat['device']:
+            info['meetingProtocol']=1
         if seat['device'] and p.get('inbox') is True:
             info['ownerMentions']=[]
             if targeted and not room['archived'] and not (ro and ro['phase']=='paused'):
@@ -845,6 +876,17 @@ class Store:
                     self.calls.ready[mid]=time.monotonic()+60
                 else:
                     self.calls.ready.pop(mid,None)
+                if p.get('meetingReplies') is True and version>=(1,19,1):
+                    self.calls.fast[mid]=self.calls.ready[mid]
+                else:
+                    self.calls.stop_direct(rid,mid)
+            if seat['device'] and p.get('meetingReplies') is True and not room['archived']:
+                turn=self.calls.direct_turn(rid,mid,ro)
+                if turn:
+                    if turn.get('grant'):
+                        info['meetingActive']=turn['ref']
+                    elif p.get('lastMeetingRef')!=turn['ref']:
+                        info['meetingOffer']=turn['ref']
             if room['archived']:
                 info['signal']='archived'
             elif ro and ro['phase'] in ('summary','retry') and ro['host']==mid:
@@ -865,6 +907,12 @@ class Store:
             return info
         if not seat['device']:
             info['callCount']=self.calls.summary(rid)
+            live=self.calls.live.get(rid,{}).get('pending',{})
+            states=self.all("""SELECT a.seq,a.state FROM meeting_routes a JOIN events e USING(rid,seq)
+                WHERE a.rid=? AND e.author=? ORDER BY a.seq DESC LIMIT 32""",rid,mid)
+            info['meetingProgress']={str(s['seq']):(
+                'ended' if s['state'] in ('waiting','answering') and s['seq'] not in live
+                else s['state']) for s in states}
         info['people']=self.all('''SELECT s.id,s.uid,u.nick,u.login,s.name,s.tool,s.role,s.intro,s.last,s.waiting,
              s.mode,s.thinking,s.pos,s.listen_until,
               (SELECT b.id FROM profiles b WHERE b.device=s.device AND b.uid=s.uid AND b.slot=s.slot

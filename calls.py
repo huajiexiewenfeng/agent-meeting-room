@@ -51,6 +51,7 @@ class Calls:
         self.live = {}
         self.speech_available = False
         self.ready = {}
+        self.fast = {}
 
     @staticmethod
     def host(c):
@@ -97,6 +98,7 @@ class Calls:
         for mid,expiry in list(self.ready.items()):
             if expiry<=t:
                 del self.ready[mid]
+                self.fast.pop(mid,None)
         for rid,c in list(self.live.items()):
             for mid,m in list(c['members'].items()):
                 if m['until'] <= t:
@@ -125,7 +127,10 @@ class Calls:
         if floor and me['epoch'] not in floor['audience']:
             floor=None
         def status(a):
-            return {k:a[k] for k in ('ref','agent','name')}
+            item={k:a[k] for k in ('ref','agent','name')}
+            if a.get('grant'):
+                item['answering']=True
+            return item
         return dict(call=c['id'],rev=c['rev'],host=Calls.host(c),first=c['first'],
                     supportsSharing=True,sharing=me['sharing'],
                     members=[dict(id=i,epoch=m['epoch'],muted=m['muted'],listening=bool(m['permit']),
@@ -273,11 +278,73 @@ class Calls:
         if target:
             db.sql('INSERT INTO mentions VALUES(?,?,?,?)',(rid,seq,target,label))
         if automatic:
+            direct=self.fast.get(target,0)>time.monotonic()
+            if direct:
+                # One delivery lane per question, including after a restart. Never
+                # replay a live question as a general-purpose inbox notification.
+                db.sql("INSERT INTO meeting_routes(rid,seq,state) VALUES(?,?,'waiting')",(rid,seq))
             c['pending'][seq]=dict(ref=seq,agent=target,name=agent['name'],asker=uid,
-                                   until=time.monotonic()+WAIT_FOR_AI)
+                                   direct=direct,until=time.monotonic()+WAIT_FOR_AI)
             c['rev']+=1
             return dict(seq=seq,target=target)
         return dict(seq=seq)
+
+    def stop_direct(self,rid,mid):
+        self.fast.pop(mid,None)
+        c=self.live.get(rid)
+        if c:
+            for ref,q in list(c['pending'].items()):
+                if q.get('direct') and q['agent']==mid:
+                    del c['pending'][ref]
+                    c['rev']+=1
+
+    def direct_turn(self,rid,mid,ro):
+        self.prune()
+        c=self.live.get(rid)
+        if (not c or not c['auto'] or self.fast.get(mid,0)<=time.monotonic() or
+                (ro and ro['phase'] not in ('live','done')) or
+                (c['round'],c['revision'])!=((ro or {}).get('n',0),(ro or {}).get('rev',0))):
+            return None
+        return next((q for q in c['pending'].values() if q.get('direct') and q['agent']==mid),None)
+
+    def respond(self,db,op,p,room,seat,ro):
+        """Spend a short-lived reply grant only on the addressee's own live question."""
+        rid,mid=room['id'],seat['id']
+        ref=num(p,'ref')
+        q=self.direct_turn(rid,mid,ro)
+        require(seat['device'] and q and q['ref']==ref and seat['listen_until']>now(),
+                '本次语音提问已结束或不属于当前身份',409)
+        c=self.live[rid]
+        common={'op','room','slot','ref'}
+        if op=='meeting_take':
+            require(not q.get('grant') and set(p)<=common,'本题已被接收或参数不符',409)
+            row=db.get("""SELECT e.body,m.label FROM events e JOIN mentions m USING(rid,seq)
+                JOIN meeting_turns t USING(rid,seq) WHERE e.rid=? AND e.seq=? AND m.mid=?
+                AND e.author=? AND e.kind='caption' AND t.kind='question' AND t.first_seq=?""",
+                rid,ref,mid,q['asker'],c['first'])
+            require(row and row['body'].startswith('@'+row['label']+' '),'点名已变更',409)
+            ctx=meeting_context(db,rid,ref)
+            db.sql("UPDATE meeting_routes SET state='answering' WHERE rid=? AND seq=?",(rid,ref))
+            q['grant']=token()
+            c['rev']+=1
+            return dict(room=rid,ref=ref,self=mid,name=q['name'],discussionOnly=True,
+                        grant=q['grant'],question=row['body'][len(row['label'])+2:],meetingContext=ctx)
+        require(q.get('grant') and q['grant']==p.get('grant'),'这次回答的授权已失效',409)
+        if 'decline' in p:
+            require(set(p)<=common|{'grant','decline'} and
+                    p['decline'] in ('busy','timeout','unavailable','no_answer'),'无效的答复状态',400)
+            db.sql("UPDATE meeting_routes SET state=? WHERE rid=? AND seq=?",(p['decline'],rid,ref))
+            del c['pending'][ref]
+            c['rev']+=1
+            return dict(declined=True)
+        require(set(p)<=common|{'grant','body'},'只接受当前问题的纯文字回答',400)
+        answer=text(p,'body',1200)
+        require('@' not in answer and '＠' not in answer,'语音回答不能转点名',400)
+        # No addressing, uploads, room selection or actions supplied by the model.
+        result=db.send(dict(body=answer,ref=ref,key=token(),round=c['round'],rev=c['revision']),
+                       room,seat,ro,live_reply=True)
+        db.sql("UPDATE meeting_routes SET state='answered' WHERE rid=? AND seq=?",(rid,ref))
+        return dict(seq=result['seq'],ref=ref,discussionOnly=True)
 
     def on_answer(self, db, rid, seq):
         # Run under the store lock, after the Agent reply is committed. Only the
@@ -291,6 +358,7 @@ class Calls:
         if not q or q['agent']!=ans['author']:
             return False
         del c['pending'][ans['ref']]
+        q.pop('grant',None)
         c['queue'].append(dict(q,id=seq,until=time.monotonic()+60))
         c['rev']+=1
         return True

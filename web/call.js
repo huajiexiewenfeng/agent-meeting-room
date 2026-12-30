@@ -640,7 +640,7 @@ window.voiceCall=(()=>{
         s.mic&&!s.stage&&!s.loading?tool('listen','语音点名','primary'):''
       const info=s.configuring?'正在设置…':opt+(s.host===s.self?tool('disable','关闭自动发言'):'')
       const count=data.people.filter(m=>m.voiceReady).length
-      const waiting=[...s.queue.map(m=>esc(m.name)+' 排队中'),...s.pending.map(m=>'等待 '+esc(m.name)+' 回答')]
+      const waiting=[...s.queue.map(m=>esc(m.name)+' 排队中'),...s.pending.map(m=>m.answering?esc(m.name)+' 正在回答':'等待 '+esc(m.name)+' 回答')]
       hands=`<div class="callAuto">
         <div class="callInfo"><div class="callLine"><b>${focused?'免点名 · '+esc(memberName(s.focus)):s.sharing?'<i class="recordDot"></i> 正在共享发言':s.armed?'正在听点名':'AI 自动发言'}</b>
         ${focused||s.sharing?'<strong class="focusScope">全房间可见</strong>':''}

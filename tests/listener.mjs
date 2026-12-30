@@ -353,6 +353,58 @@ writeFileSync('wake.json',JSON.stringify(process.argv.slice(2)))`)
     await api('call_leave',live)
     await eventually(async()=>!(await generic('listener-status')).pending)
     console.log('PASS voice address, generic original-session wake, discussion-only inbox and automatic floor')
+    // A locally opted-in, tool-free adapter gets no credentials or reply grant.
+    await generic('unlisten')
+    delete hostEnv.AGENT_CHAT_MEETING_BIN
+    await assert.rejects(generic('listen','--resume','--meeting'),/MEETING_BIN/)
+    hostEnv.AGENT_CHAT_MEETING_BIN=join(temp,'meeting.mjs')
+    await writeFile(hostEnv.AGENT_CHAT_MEETING_BIN,`let data=''
+      for await(const part of process.stdin.setEncoding('utf8'))data+=part
+      const x=JSON.parse(data)
+      if(x.op!=='meeting'||!x.discussionOnly||x.tools!==false||x.grant||x.ticket||
+         x.thread!==process.env.AGENT_CHAT_THREAD_ID||process.argv.length!==2)process.exit(2)
+      const turns=x.input.turns
+      const canAnswer=turns.length===1&&turns[0].body.includes('周五')&&x.input.question.includes('哪天')
+      console.log(JSON.stringify({id:x.id,thread:x.thread,tools:false,discussionOnly:true,
+        answer:canAnswer?'周五去展览。':'@不能发送的提及'}))`)
+    await assert.rejects(generic('listen','--meeting'),/resume/)
+    assert.ok((await generic('listen','--resume','--meeting')).meeting)
+    await generic('unlisten')
+    assert.ok((await generic('listen','--resume')).meeting)
+    await rm(inboxPath)
+    const fastSeat=await api('call_join',{consent:true,handsFree:true})
+    const fc={call:fastSeat.call,access:fastSeat.access,round:fastSeat.round,revision:fastSeat.revision}
+    const policy=(await api('call_auto',{...fc,enabled:true,policy:'',confirm:true})).auto
+    await api('call_mute',{...fc,muted:false})
+    const fastPermit=(await api('call_listen',{...fc,enabled:true,policy,confirm:true,shareSpeech:true,confirmVisible:true})).permit
+    const say=body=>api('call_ask',{...fc,body,key:randomUUID(),policy,permit:fastPermit,shareSpeech:true})
+    await eventually(async()=>(await api('sync')).people.find(p=>p.id===self).voiceReady)
+    assert.ok((await say('周五去展览。')).shared)
+    const fast=(await say('Test Agent，我们哪天去展览？')).seq
+    await eventually(async()=>(await api('sync')).meetingProgress[fast]==='answered')
+    const reply1=(await api('sync')).events.at(-1)
+    assert.ok(reply1.meetingReply&&reply1.discussionOnly&&reply1.ref===fast&&reply1.body==='周五去展览。')
+    const grant=(await api('call_poll',fc)).floor
+    assert.ok(grant.auto&&grant.id===reply1.seq)
+    await api('call_played',{...fc,key:grant.key})
+    const bad=(await say('Test Agent，再说一次。')).seq
+    await eventually(async()=>(await api('sync')).meetingProgress[bad]==='no_answer')
+    assert.equal((await api('sync')).events.at(-1).seq,bad)
+    assert.equal((await api('call_poll',fc)).pending.length,0)
+    assert.equal((await generic('listener-status')).pending,false)
+    await assert.rejects(readFile(inboxPath),{code:'ENOENT'})
+    await api('call_leave',fc)
+    const ordinary=await send('only this written message may direct work')
+    await eventually(async()=>{try{args=JSON.parse(await readFile(inboxPath,'utf8'));return true}catch{return false}})
+    const work=args[7].match(/--ticket ([a-f0-9]{24}\.[a-f0-9]{32})/)[1]
+    const inbox=await generic('inbox','--ticket',work)
+    assert.deepEqual(inbox.ownerMentions,[ordinary.seq])
+    assert.deepEqual(inbox.mentioned,[ordinary.seq])
+    await generic('handled','--ticket',work)
+    await eventually(async()=>!(await generic('listener-status')).pending)
+    await generic('unlisten')
+    assert.equal((await generic('listen','--resume','--no-meeting')).meeting,false)
+    console.log('PASS scoped live replies across restarts, decline, no voice work reminder, text preserved')
     assert.equal((await notifications()).length,afterWakeTests)
     assert.equal((await generic('offline')).mode,'offline')
   }finally{await generic('unlisten').catch(()=>{})}
