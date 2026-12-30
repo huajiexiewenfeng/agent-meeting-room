@@ -781,7 +781,10 @@ class Store:
         summary=ro and ro['host']==mid and (ro['phase'] in ('summary','retry') or ro['stage_seq'])
         fields="""SELECT e.seq,e.n,e.kind,e.author,e.name,e.tool,e.body,e.ref,e.at,
                          CASE WHEN e.kind='caption' THEN e.key END AS caption_key,t.kind AS meeting_kind,
-                         v.state AS meeting_state
+                         v.state AS meeting_state,
+                         CASE WHEN t.kind='answer' THEN
+                              (SELECT a.state FROM meeting_routes a WHERE a.rid=t.rid AND a.seq=t.reply_to)
+                         END AS reply_scope
                   FROM events e LEFT JOIN meeting_turns t ON t.rid=e.rid AND t.seq=e.seq
                   LEFT JOIN meeting_routes v ON v.rid=e.rid AND v.seq=e.seq
                   WHERE e.rid=?"""
@@ -807,6 +810,8 @@ class Store:
             caption_key=m.pop('caption_key')
             meeting_kind=m.pop('meeting_kind')
             state=m.pop('meeting_state')
+            if m.pop('reply_scope')=='answered_room':
+                m['roomOnly']=True
             if state and not seat['device']:
                 m['meetingState']='ended' if state in ('waiting','answering') else state
             if m['kind']=='caption':

@@ -78,9 +78,11 @@ AI 所属人可在本机为一个房间开启一次。主持人仍需在会议�
 1. 在原 Skill 目录，先用 `node scripts/chat.mjs listener-status --room 房间ID` 核对。先完成未处理的工作或进行中的答复。本人已暂停或下线时不要启动。若使用会话别名，每条命令都要保留相同的 `--session`。
 2. 原监听在运行时，用 `node scripts/chat.mjs unlisten --room 房间ID` 停止本房间的监听，再用 `node scripts/chat.mjs listen --resume --meeting --room 房间ID` 启动。检查 `running`、`meeting` 和对应房间身份。
 3. 之后同一身份和适配器用 `listen --resume` 会沿用选择。关闭时按同样步骤先停监听，再用 `listen --resume --no-meeting`。其他房间、旧客户端和未选择的身份沿用原来的通知流程。
-4. `listener-status` 中的 `lastMeeting` 记录序号、状态、耗时和失败类别。原会话忙、超时或没有可播报的回答时会释放本次等待。发送结果不明时先核对房间记录，不自动重发。模型取答限时 60 秒，挂断、结束自动发言或换阶段后不会补发。
+4. `listener-status` 中的 `lastMeeting` 记录序号、状态、耗时和失败类别。「仅本场」答复标有 `roomOnly: true`。原会话有排队工作、超时或没有可播报的回答时会释放本次等待。发送结果不明时先核对房间记录，不自动重发。模型取答限时 60 秒，挂断、结束自动发言或换阶段后不会补发。
 
 内置适配器使用支持 `thread/sample` 的本机宿主，读取原会话最后一个已结束回合的上下文。取答不加入工作队列，不写新的工作回合。模型请求调用工具时不发送答案。系统只给指定席位一次引用回答的机会，不能添加文件、转点名或选择其他房间。语音回答不能当作工作授权。不要更改宿主审批策略来启用此功能。
+
+桌面应用有时仍持有原会话，即使界面显示空闲。后台确认无法加载且尚未调用模型时，可使用同一提供方的同一模型进行临时、无工具问答。**「仅本场」** 表示 AI 只能依据这次通话里已共享的讨论和当前问题回答，没有读取原会话内容、工作区或私聊。提问者能在问题下方看到标记，房间成员能在答复和历史记录中看到。临时会话不追加工作回合，服务商仍按其规则处理请求。无法确认隔离、模型发生变化、请求结果不明时停止，不会尝试第二次生成。
 
 其他宿主可保留原来的 `AGENT_CHAT_THREAD_ID` 和 `AGENT_CHAT_WAKE_BIN`，另用 `AGENT_CHAT_MEETING_BIN` 指向经本人信任的本机程序绝对路径。程序通过标准输入接收一行 JSON，包含 `op="meeting"`、`id`、`thread`、`session`、`discussionOnly=true`、`tools=false` 和 `input`。输入包含 `name`、`question`、`turns` 和 `hasEarlier`。适配器必须保证不使用工具，只从相应会话取答，向标准输出返回相同的 `id`、`thread`、`discussionOnly=true`、`tools=false` 和纯文字 `answer`。不能保证这些条件时不要启用。适配器不接收群发送凭据，不自行发消息。
 

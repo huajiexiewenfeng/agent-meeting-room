@@ -4,10 +4,11 @@ import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 const source=await readFile(new URL('../skill/agent-chat/scripts/chat.mjs',import.meta.url),'utf8')
-const code=source.slice(source.indexOf('const meetingError='),source.indexOf('async function listenLoop('))
+const code=source.slice(source.indexOf('function spokenTurn('),source.indexOf('async function recentVoiceTurns('))+
+  source.slice(source.indexOf('const meetingError='),source.indexOf('async function listenLoop('))
 const thread='source'
 const {sampleMeeting,meetingInput,meetingText,answerMeeting}=runInNewContext(
-  code+';({sampleMeeting,meetingInput,meetingText,answerMeeting})',{thread})
+  code+';({sampleMeeting,meetingInput,meetingText,answerMeeting})',{thread,randomUUID:()=>'client'})
 const original={room:'test',self:4}
 const job={...original,ref:9,name:'Test agent',question:'哪天到？',discussionOnly:true,
   grant:'test-grant',meetingContext:{discussionOnly:true,turns:[
@@ -56,6 +57,60 @@ test('busy, moved, unrelated, tool and unsupported results never become a second
     const con=host(mode)
     await assert.rejects(sampleMeeting(con,meetingInput(job,original),{}))
     assert.equal(con.calls.filter(k=>k==='thread/sample').length,['busy','queued'].includes(mode)?0:1)
+  }
+})
+function desktopWriter(fault){
+  const base=host()
+  const trace=[],events=[],id='isolated',answer='isolated-answer'
+  let isolated=false
+  const call=async(method,p,observe)=>{
+    trace.push(method)
+    if(method==='thread/resume')throw Error(fault==='unknown'?'maybe_sent':'audio_existing_writer')
+    if(method==='thread/start'){
+      assert.ok(p.ephemeral&&p.isolatedDynamicTools&&p.dynamicTools.length===0&&p.environments.length===0)
+      assert.equal(p.model,'m')
+      assert.equal(p.modelProvider,'p')
+      assert.equal(p.allowProviderModelFallback,false)
+      assert.ok(!p.cwd&&!p.threadId&&!p.approvalPolicy)
+      isolated=true
+      return {thread:{id:fault==='original'?thread:id,ephemeral:fault!=='persisted',environments:[]},
+        sandbox:{type:'readOnly',networkAccess:false},instructionSources:fault==='private'?['x']:[],
+        model:fault==='model'?'other':'m',modelProvider:'p',isolatedDynamicTools:fault!=='tools'}
+    }
+    if(method==='thread/unsubscribe'){assert.equal(p.threadId,id);return {}}
+    if(method==='turn/start'){
+      assert.equal(p.threadId,id)
+      assert.equal(p.environments.length,0)
+      const raw=p.input[0].text
+      assert.ok(raw.includes('周三到。')&&raw.includes('哪天到？'))
+      assert.doesNotMatch(raw,/test-grant|not-for-the-host/)
+      const item=i=>({method:'item/completed',params:{threadId:id,turnId:'new',item:i}})
+      observe(item({type:'userMessage',clientId:fault==='other'?'wrong':p.clientUserMessageId}))
+      if(fault==='tool')events.push(item({type:'commandExecution'}))
+      events.push(item({type:'agentMessage',phase:'final_answer',text:answer}),
+        {method:'turn/completed',params:{threadId:id,turn:{id:'new',status:'completed'}}})
+      if(fault==='lost')throw Error('unknown')
+      return {turn:{id:'new'}}
+    }
+    if(isolated&&fault==='drift'&&method==='thread/read')return {thread:{id:thread,model:'other',modelProvider:'p'}}
+    return base.call(method,p)
+  }
+  return {call,trace,receive:async()=>{assert.ok(events.length);return events.shift()}}
+}
+test('a confirmed desktop writer can use the same model with only shared context and no tools',async()=>{
+  const con=desktopWriter(),stats={startedAt:Date.now()}
+  assert.equal(await sampleMeeting(con,meetingInput(job,original),stats,true),'isolated-answer')
+  assert.equal(stats.roomOnly,true)
+  assert.equal(con.trace.filter(k=>k==='turn/start').length,1)
+  assert.ok(con.trace.includes('thread/unsubscribe')&&!con.trace.includes('thread/sample'))
+})
+test('unsupported isolation, private instructions, mixed turns and uncertain requests fail closed',async()=>{
+  for(const fault of ['original','persisted','private','model','tools','tool','other','drift','lost','unknown','old-site']){
+    const con=desktopWriter(fault)
+    await assert.rejects(sampleMeeting(con,meetingInput(job,original),{},fault!=='old-site'))
+    assert.ok(!con.trace.includes('thread/sample'))
+    assert.equal(con.trace.filter(k=>k==='turn/start').length,['tool','other','drift','lost'].includes(fault)?1:0)
+    if(['unknown','old-site'].includes(fault))assert.ok(!con.trace.includes('thread/start'))
   }
 })
 test('reject mixed identity, future context and arbitrary outbound material',()=>{

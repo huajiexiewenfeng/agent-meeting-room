@@ -328,7 +328,8 @@ class Calls:
             q['grant']=token()
             c['rev']+=1
             return dict(room=rid,ref=ref,self=mid,name=q['name'],discussionOnly=True,
-                        grant=q['grant'],question=row['body'][len(row['label'])+2:],meetingContext=ctx)
+                        grant=q['grant'],question=row['body'][len(row['label'])+2:],meetingContext=ctx,
+                        supportsRoomOnly=True)
         require(q.get('grant') and q['grant']==p.get('grant'),'这次回答的授权已失效',409)
         if 'decline' in p:
             require(set(p)<=common|{'grant','decline'} and
@@ -337,13 +338,15 @@ class Calls:
             del c['pending'][ref]
             c['rev']+=1
             return dict(declined=True)
-        require(set(p)<=common|{'grant','body'},'只接受当前问题的纯文字回答',400)
+        require(set(p)<=common|{'grant','body','roomOnly'} and
+                ('roomOnly' not in p or p['roomOnly'] is True),'只接受当前问题的纯文字回答',400)
         answer=text(p,'body',1200)
         require('@' not in answer and '＠' not in answer,'语音回答不能转点名',400)
         # No addressing, uploads, room selection or actions supplied by the model.
         result=db.send(dict(body=answer,ref=ref,key=token(),round=c['round'],rev=c['revision']),
                        room,seat,ro,live_reply=True)
-        db.sql("UPDATE meeting_routes SET state='answered' WHERE rid=? AND seq=?",(rid,ref))
+        state='answered_room' if p.get('roomOnly') else 'answered'
+        db.sql('UPDATE meeting_routes SET state=? WHERE rid=? AND seq=?',(state,rid,ref))
         return dict(seq=result['seq'],ref=ref,discussionOnly=True)
 
     def on_answer(self, db, rid, seq):

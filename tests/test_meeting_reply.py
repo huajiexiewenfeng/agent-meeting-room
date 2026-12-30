@@ -68,9 +68,30 @@ class MeetingReply(unittest.TestCase):
         hist=self.ask(self.me,'history',after=a-1)
         self.assertEqual(5,len(hist['events']))
         self.assertTrue(hist['events'][-1]['meetingReply'])
+        self.assertNotIn('roomOnly',hist['events'][-1])
         self.assertEqual(q2,hist['events'][-1]['ref'])
         self.assertNotIn(job['grant'],str(hist)+str(p)+str(self.poll()))
         self.assertNotIn('meetingOffer',self.offer(bot))
+
+    def test_isolated_answer_is_labelled_for_every_reader_but_never_spoken_as_markup(self):
+        self.live()
+        self.speak('这次讨论周四的安排。')
+        q=self.speak()
+        job=self.take(q)
+        self.assertIs(job['supportsRoomOnly'],True)
+        for invalid in (0,1,'true',{},None):
+            with self.assertRaises(Problem):self.reply(job,body='周四。',roomOnly=invalid)
+        with self.assertRaises(Problem):self.reply(job,decline='busy',roomOnly=True)
+        ans=self.reply(job,body='周四。',roomOnly=True)
+        self.assertEqual(ans['seq'],self.poll()['floor']['id'])
+        self.assertEqual('answered_room',self.ask(self.me,'sync')['meetingProgress'][str(q)])
+        for actor in (self.me,self.peer,self.ai):
+            events=self.ask(actor,'history',after=q-1)['events']
+            self.assertEqual(2,len(events))
+            self.assertNotIn('roomOnly',events[0])
+            self.assertTrue(events[1]['roomOnly'] and events[1]['meetingReply'])
+            self.assertEqual(('周四。',q),(events[1]['body'],events[1]['ref']))
+        with self.assertRaises(Problem):self.reply(job,body='重复。',roomOnly=True)
 
     def test_no_arbitrary_room_message_task_files_mention_or_replay(self):
         self.live()

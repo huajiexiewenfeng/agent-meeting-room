@@ -506,7 +506,7 @@ function message(m){
  }
  if(m.kind==='stage')return `<div class="event stageEvent" id="m${m.seq}">${esc(m.name)} 提交阶段总结 · 截至 #${m.ref} ${btn('查看总结','stage:'+m.seq,'FileText','small soft')}</div>`
  if(m.kind!=='message')return `<div class="event" id="m${m.seq}">${when(m.at)}　${esc(m.body)} ${m.kind==='result'?btn('查看结论','report:'+m.n,'FileText','small soft'):''}</div>`
- return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.meetingNote?'<small class="captionTag meetingNote">会议发言 · 自动转写</small>':m.caption?'<small class="captionTag">'+(m.voiceFocus?'免点名对话':m.voiceAddress?'语音点名':'通话字幕')+' · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
+ return `<div class="message" id="m${m.seq}"><button class="who" data-act="person:${m.author}">${pic(s,38)}</button><div class="grow"><div class="by"><b>${esc(m.name)}${data.people.some(x=>x.name===m.name&&x.id!==m.author)?' · '+m.author:''}</b>${isHost(m.author)&&m.n===current().n?'<span class="tag tint">主持人</span>':''}<span class="tag">${esc(m.tool||(m.author===data.self?'我':'成员'))}</span><time>${when(m.at)}　#${m.seq}</time></div>${m.ref?`<button class="ref" data-act="jump:${m.ref}"><span class="one">${ref?esc(ref.name+'　'+ref.body):'查看原消息 #'+m.ref}</span></button>`:''}<div class="msg">${m.meetingReply&&m.roomOnly?'<small class="captionTag" title="使用同一模型，仅参考本场共享发言，未读取原会话资料">仅本场</small>':m.meetingNote?'<small class="captionTag meetingNote">会议发言 · 自动转写</small>':m.caption?'<small class="captionTag">'+(m.voiceFocus?'免点名对话':m.voiceAddress?'语音点名':'通话字幕')+' · 仅讨论</small>':''}${m.voice&&m.body==='[语音]'?'':mentionBody(m)}</div>${fileCards(m)}${s.ai?voiceUI.listen('room',room,m.seq):''}${delivery(m)}</div><div class="row msgops">${sq('引用回复','quote:'+m.seq,'Reply')+sq('复制消息','copy:'+m.seq,'Copy')}</div></div>`}
 function thread(){
  let t=$('.thread'), old=t.scrollTop
  fillTimeline(t,(lines[0]?.seq>1?btn('加载更早记录','earlier','ChevronUp','small flat full'):'')+lines.map(message).join(''))
@@ -703,7 +703,7 @@ function delivery(m){
    const p=choose(t.id)
    if(m.voiceAddress){
      const state=data.meetingProgress?.[m.seq]||m.meetingState
-     const message={waiting:'等待接听',answering:'正在回答',answered:'已答复',busy:'原会话正忙，请稍后再问',
+     const message={waiting:'等待接听',answering:'正在回答',answered:'已答复',answered_room:'已答复 · 仅本场',busy:'原会话正忙，请稍后再问',
        no_answer:'没有可播报的答复',timeout:'答复超时，可重新提问',unavailable:'本次未能答复，请检查客户端',
        ended:'本次提问已结束'}[state]
      if(message)return esc(t.label)+' · '+message
