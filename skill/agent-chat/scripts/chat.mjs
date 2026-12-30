@@ -405,7 +405,7 @@ async function audioControl(signal,onEvent){
     }
     await call('initialize',{clientInfo:{name:'agent_chat',version:VERSION},capabilities:{experimentalApi:true}})
     send({method:'initialized'})
-    return {call,receive,close}
+    return {call,receive,close,alive:()=>!signal.aborted&&!child.killed&&child.exitCode===null&&!link.destroyed}
   }catch(e){close();throw e}
 }
 function spokenTurn(clientId){
@@ -903,10 +903,56 @@ async function sampleMeeting(con,input,stats,allowRoomOnly=false){
   if(!matches(await read())||(await latest())?.id!==top.id)throw meetingError('changed')
   return result.text
 }
-async function meetingHost(input,signal,stats,allowRoomOnly){
+// One unclaimed transport per opted-in room. Initialization is local: it
+// neither opens a thread nor calls a model. Hand it to exactly one question.
+// A connection that has seen a question never returns to the standby pool.
+function meetingStandby(){
+  let slot
+  function close(){
+    const prev=slot
+    slot=undefined
+    if(prev){
+      prev.controller.abort()
+      prev.open.then(con=>con?.close())
+    }
+  }
+  function prepare(){
+    if(slot?.con&&!slot.con.alive())close()
+    // Windows Node can report false for a live AF_UNIX socket. The proxy
+    // only connects to the existing local daemon, without starting one.
+    if(slot)return
+    const controller=new AbortController(),item=slot={controller}
+    const timer=setTimeout(()=>controller.abort(),15000)
+    item.open=audioControl(controller.signal).then(con=>item.con=con,()=>null)
+      .finally(()=>clearTimeout(timer))
+  }
+  async function take(signal,stats){
+    const item=slot
+    if(!item)return
+    slot=undefined
+    const cancel=()=>item.controller.abort()
+    if(signal.aborted)cancel()
+    else signal.addEventListener('abort',cancel,{once:true})
+    const ready=!!item.con
+    const con=await item.open
+    if(signal.aborted||!con?.alive()){
+      signal.removeEventListener('abort',cancel)
+      con?.close()
+      return
+    }
+    stats.preconnected=ready
+    return {...con,close:()=>{signal.removeEventListener('abort',cancel);con.close()}}
+  }
+  return {prepare,take,close}
+}
+async function meetingHost(input,signal,stats,allowRoomOnly,standby){
   if(driver==='codex'){
-    if(!existsSync(controlPath))await ensureDaemon(await readyCLI(true))
-    const con=await audioControl(signal)
+    const start=Date.now()
+    const waiting=await standby?.take(signal,stats)
+    if(!waiting&&!signal.aborted&&!existsSync(controlPath))await ensureDaemon(await readyCLI(true))
+    signal.throwIfAborted()
+    const con=waiting||await audioControl(signal)
+    stats.connectMs=Date.now()-start
     try{return await sampleMeeting(con,input,stats,allowRoomOnly)}finally{con.close()}
   }
   if(driver!=='hook'||!isAbsolute(meetingHook||'')||!existsSync(meetingHook))throw meetingError('unavailable')
@@ -933,7 +979,7 @@ function meetingText(body,grant){
     throw meetingError('no_answer')
   return body.trim()
 }
-async function answerMeeting(b,scope,ref,stats,controller,active){
+async function answerMeeting(b,scope,ref,stats,controller,active,standby){
   const timer=setTimeout(()=>controller.abort('timeout'),60000)
   const signal=controller.signal
   let result,job,sent=false
@@ -947,7 +993,7 @@ async function answerMeeting(b,scope,ref,stats,controller,active){
         state.rooms?.[b.room]&&!state.rooms[b.room].left&&(await load('device.json')).device===b.device
     }
     if(!await valid())throw meetingError('changed')
-    const body=meetingText(await meetingHost(input,signal,stats,job.supportsRoomOnly===true),job.grant)
+    const body=meetingText(await meetingHost(input,signal,stats,job.supportsRoomOnly===true,standby),job.grant)
     if(!await valid())throw meetingError('changed')
     sent=true
     result=await api('meeting_reply',{...scope,ref,grant:job.grant,body,...(stats.roomOnly?{roomOnly:true}:{})})
@@ -989,6 +1035,8 @@ async function listenLoop(state,room,scope,meta){
     await claim()
   }
   let cursor=meta.after,stopped=false,sending=false,failures=0,paused=false,meetingTask
+  const standby=b.meeting&&driver==='codex'?meetingStandby():undefined
+  let meetingOpen=standby?false:undefined
   const stopFile=b.run+'.stop'
   const active=async()=>!stopped&&!(await load(stopFile)).stop
   const put=async()=>{if((await load(lock)).run!==b.run)fail('监听已被替换');await save(file,b)}
@@ -1001,6 +1049,7 @@ async function listenLoop(state,room,scope,meta){
     stopped=true
     clearInterval(timer)
     meetingTask?.abort('stopped')
+    standby?.close()
     if((await load(lock)).run===b.run){
       await clearPending()
       await api('stop_listener',scope).catch(()=>{})
@@ -1032,11 +1081,12 @@ async function listenLoop(state,room,scope,meta){
       }
       try{
         info=await api('wait',{...scope,after:cursor,seconds:meetingTask?2:b.pending?3:22,
-          meetingReplies:b.meeting,lastMeetingRef:meetingTask?undefined:b.lastMeeting?.ref,
+          meetingReplies:b.meeting,meetingOpen,lastMeetingRef:meetingTask?undefined:b.lastMeeting?.ref,
           skillWake:b.autoResume,skillReady:!b.pending&&!meetingTask})
         failures=0
       }catch(e){
         if(e.status&&e.status<500&&e.status!==429)throw e
+        standby?.close()
         b.status='reconnecting'
         await put()
         await delay(Math.min(20000,800*2**Math.min(failures++,5)))
@@ -1050,6 +1100,11 @@ async function listenLoop(state,room,scope,meta){
       if(old.device!==b.device||old.slot!==b.slot||!old.rooms[room]||(await load('device.json')).device!==b.device)
         fail('原授权或会话已变更')
       cursor=info.events.at(-1)?.seq??cursor
+      if(standby){
+        meetingOpen=info.meetingOpen===true
+        if(!meetingOpen||info.meetingProtocol!==1||info.mode!=='online'||info.round?.phase==='paused')standby.close()
+        else if(!meetingTask&&!info.meetingOffer)standby.prepare()
+      }
       if(meetingTask&&![info.meetingActive,info.meetingOffer].includes(b.lastMeeting.ref))
         meetingTask.abort('ended')
       if(info.mode==='paused'||info.round?.phase==='paused'){
@@ -1067,7 +1122,7 @@ async function listenLoop(state,room,scope,meta){
           const stats=b.lastMeeting={ref,status:'answering',startedAt:Date.now()}
           // Independent of pending work tickets and the normal unread cursor.
           // Keep polling to observe cancellations, owner messages and heartbeats.
-          void answerMeeting(b,scope,ref,stats,controller,active).finally(()=>{meetingTask=undefined})
+          void answerMeeting(b,scope,ref,stats,controller,active,standby).finally(()=>{meetingTask=undefined})
         }else{
           await delay(120)
         }

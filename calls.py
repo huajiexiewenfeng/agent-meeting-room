@@ -298,20 +298,23 @@ class Calls:
                     del c['pending'][ref]
                     c['rev']+=1
 
-    def direct_turn(self,rid,mid,ro):
+    def direct_status(self,rid,mid,ro):
         self.prune()
         c=self.live.get(rid)
         if (not c or not c['auto'] or self.fast.get(mid,0)<=time.monotonic() or
                 (ro and ro['phase'] not in ('live','done')) or
                 (c['round'],c['revision'])!=((ro or {}).get('n',0),(ro or {}).get('rev',0))):
-            return None
-        return next((q for q in c['pending'].values() if q.get('direct') and q['agent']==mid),None)
+            return None,False
+        # Expose only eligibility, never a participant, permit or transcript.
+        listening=any(m['permit'] and m['focus'] in (0,mid) for m in c['members'].values())
+        turn=next((q for q in c['pending'].values() if q.get('direct') and q['agent']==mid),None)
+        return turn,listening
 
     def respond(self,db,op,p,room,seat,ro):
         """Spend a short-lived reply grant only on the addressee's own live question."""
         rid,mid=room['id'],seat['id']
         ref=num(p,'ref')
-        q=self.direct_turn(rid,mid,ro)
+        q,_=self.direct_status(rid,mid,ro)
         require(seat['device'] and q and q['ref']==ref and seat['listen_until']>now(),
                 '本次语音提问已结束或不属于当前身份',409)
         c=self.live[rid]

@@ -113,6 +113,54 @@ test('unsupported isolation, private instructions, mixed turns and uncertain req
     if(['unknown','old-site'].includes(fault))assert.ok(!con.trace.includes('thread/start'))
   }
 })
+test('warm transport is single-use, never touches a thread, stops on disconnect and abort',async()=>{
+  let calls=0
+  const opened=[]
+  const mock=async signal=>{
+    const con={alive:()=>!signal.aborted&&!con.closed,call:()=>{calls++},close:()=>{con.closed=true},signal}
+    opened.push(con)
+    return con
+  }
+  const pool=runInNewContext(code+';meetingStandby()',{
+    setTimeout,clearTimeout,AbortController,controlPath:'test',existsSync:()=>false,audioControl:mock
+  })
+  pool.prepare();pool.prepare()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(opened.length,1)
+  assert.equal(calls,0)
+  const stats={},req=new AbortController()
+  const con=await pool.take(req.signal,stats)
+  assert.ok(con.alive()&&stats.preconnected)
+  assert.equal(await pool.take(req.signal,{}),undefined)
+  pool.close()
+  assert.ok(con.alive())
+  req.abort()
+  assert.ok(!con.alive())
+  con.close()
+  pool.prepare();pool.close()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.ok(opened[1].closed&&opened[1].signal.aborted)
+  pool.prepare()
+  await new Promise(resolve=>setImmediate(resolve))
+  opened[2].close()
+  assert.equal(await pool.take(new AbortController().signal,{}),undefined)
+  assert.equal(calls,0)
+})
+test('a live Windows transport wins over an absent socket file with no extra process',async()=>{
+  const original=host('warm')
+  let closed=false
+  const stats={startedAt:Date.now()}
+  const fn=runInNewContext(code+';meetingHost',{
+    thread,driver:'codex',controlPath:'test',existsSync:()=>false,
+    ensureDaemon:()=>assert.fail('already connected'),audioControl:()=>assert.fail('already connected')
+  })
+  const conn={...original,close(){closed=true}}
+  const answer=await fn(meetingInput(job,{room:'test',self:4}),new AbortController().signal,stats,true,
+    {take:async()=>conn})
+  assert.equal(answer,'周三到。')
+  assert.ok(closed&&Number.isInteger(stats.connectMs))
+})
+
 test('reject mixed identity, future context and arbitrary outbound material',()=>{
   for(const patch of [{self:5},{room:'other'},{discussionOnly:false},{ref:7},{question:''},{meetingContext:{turns:[]}}])
     assert.throws(()=>meetingInput({...job,...patch},original))

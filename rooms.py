@@ -268,14 +268,16 @@ class Store:
                 if op in calls.OPS or op in ('logout','leave','archive','start','pause','resume','finish','publish','end',
                                             'retry','assign','attendance','local_state','revoke'):
                     self.call_changed.notify_all()
-                if op in ('call_caption','call_ask') and result.get('seq') and not result.get('repeated'):
+                if op in ('call_auto','call_listen','call_mute','call_join','call_leave','call_focus') or (
+                    op in ('call_caption','call_ask') and result.get('seq') and not result.get('repeated')):
                     self.cv.notify_all()
                 if op!='wait':
                     if op in ('skill_update','room_offer','room_decide','send','create','join','leave','publish','start','resume','pause','end','retry','assign','archive','overview','digest','revoke','logout','attendance','local_state','stop_listener','snapshot','stage','finish'):
                         self.cv.notify_all()
                     return result
                 remain=until-time.monotonic()
-                if result['events'] or remain<=0 or result.get('signal') or result.get('skillTicket') or result.get('meetingOffer'):
+                changed='meetingOpen' in result and result['meetingOpen']!=p.get('meetingOpen')
+                if changed or result['events'] or remain<=0 or result.get('signal') or result.get('skillTicket') or result.get('meetingOffer'):
                     with self.db:
                         self.sql('UPDATE seats SET waiting=0 WHERE id=?',(result['self'],))
                     return result
@@ -886,7 +888,9 @@ class Store:
                 else:
                     self.calls.stop_direct(rid,mid)
             if seat['device'] and p.get('meetingReplies') is True and not room['archived']:
-                turn=self.calls.direct_turn(rid,mid,ro)
+                turn,opened=self.calls.direct_status(rid,mid,ro)
+                if type(p.get('meetingOpen')) is bool:
+                    info['meetingOpen']=opened
                 if turn:
                     if turn.get('grant'):
                         info['meetingActive']=turn['ref']

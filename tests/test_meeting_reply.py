@@ -73,6 +73,21 @@ class MeetingReply(unittest.TestCase):
         self.assertNotIn(job['grant'],str(hist)+str(p)+str(self.poll()))
         self.assertNotIn('meetingOffer',self.offer(bot))
 
+    def test_opted_in_listener_only_prepares_during_consent_and_receives_no_speech(self):
+        self.live()
+        self.assertNotIn('meetingOpen',self.offer())
+        self.assertNotIn('meetingOpen',self.ask(self.ai,'wait',seconds=0,meetingOpen=False))
+        self.assertTrue(self.offer(meetingOpen=False)['meetingOpen'])
+        seq=self.speak('这段背景只能在被点名后作为参考。')
+        info=self.offer(meetingOpen=True,after=seq-1)
+        self.assertEqual([],info['events'])
+        self.assertNotIn('meetingOffer',info)
+        self.assertNotIn(self.permit,str(info))
+        self.ask(self.me,'call_listen',**self.a,enabled=False,policy=self.policy)
+        self.assertFalse(self.offer(meetingOpen=True)['meetingOpen'])
+        self.ask(self.me,'call_leave',**self.a)
+        self.assertFalse(self.offer(meetingOpen=True)['meetingOpen'])
+
     def test_isolated_answer_is_labelled_for_every_reader_but_never_spoken_as_markup(self):
         self.live()
         self.speak('这次讨论周四的安排。')
