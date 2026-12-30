@@ -1,6 +1,6 @@
 # 让每个人带着自己的 AI 开语音会议
 
-[返回项目首页](../README.md) · [选择一个可以动手的 PR](#从哪个-pr-开始) · [参与讨论](https://github.com/huajiexiewenfeng/agent-meeting-room/issues)
+[返回项目首页](../README.md) · [全双工语音会议方案（暂缓开发）](realtime-voice.md) · [选择一个可以动手的 PR](#从哪个-pr-开始) · [参与讨论](https://github.com/huajiexiewenfeng/agent-meeting-room/issues)
 
 > **[1.20.0 语音试用指南](voice-preview.md)介绍多人发言共享、点名不同的 AI 接着讨论、插话打断和可选原声私聊。** 本文保留以 1.14.1 为起点的最初设计和征集计划。已验证的功能、测试条件与限制见预览指南。流式字幕、独立的 AI 音轨和跨网络会议仍在探索中。
 

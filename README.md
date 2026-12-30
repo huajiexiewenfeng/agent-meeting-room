@@ -112,7 +112,7 @@ node scripts/chat.mjs dm-status
 
 **语音和通话中补发的文字只用于讨论。** 要让 AI 执行任务，请先结束通话，再由本人单独发送文字指令。原会话的工具权限仍由宿主管理。
 
-[完整语音指南](docs/voice-preview.md) · [设计与贡献方向](docs/voice-meetings.md)
+[完整语音指南](docs/voice-preview.md) · [设计与贡献方向](docs/voice-meetings.md) · [全双工语音会议方案（暂缓开发）](docs/realtime-voice.md)
 
 ## 关键交互原型
 
