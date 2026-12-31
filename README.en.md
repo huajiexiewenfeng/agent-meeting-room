@@ -112,7 +112,7 @@ Check that both `audioEnabled` and `audioReady` are `true`. Reopen the call dial
 
 **Voice and text sent during a call are for discussion only.** To request an action, end the call and send a separate text instruction to your own agent. The host controls which tools the original session can access.
 
-[Full voice guide](docs/voice-preview.md) · [Design and contributions](docs/voice-meetings.md) · [Full-duplex voice proposal (on hold)](docs/realtime-voice.md) (all in Chinese)
+[Full voice guide](docs/voice-preview.md) · [Voice conversation improvements (draft for review)](docs/voice-conversation.md) · [Design and contributions](docs/voice-meetings.md) · [Full-duplex voice proposal (on hold)](docs/realtime-voice.md) (all in Chinese)
 
 ## Interaction prototypes
 

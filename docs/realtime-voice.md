@@ -1,6 +1,6 @@
 # 全双工语音会议方案
 
-[项目首页](../README.md) · [当前语音功能与配置](voice-preview.md) · [最初的语音会议设计](voice-meetings.md)
+[项目首页](../README.md) · [当前语音功能与配置](voice-preview.md) · [沿用现有模型的优化方案（评审稿）](voice-conversation.md) · [最初的语音会议设计](voice-meetings.md)
 
 > **决策记录 · 2026-12-30 · 暂缓开发**
 >
